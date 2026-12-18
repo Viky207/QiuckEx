@@ -185,3 +185,17 @@ describe('ContractRegistryService', () => {
       .rejects.toThrow('Registry unavailable and no cache found: Contract registry response payload is malformed');
   });
 });
+
+describe('ContractRegistryService 503 and URL', () => {
+  it('requests /contracts/registry (no /api prefix) and serves stale cache on 503', async () => {
+    const fetchMock = jest.fn(() => Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) }));
+    global.fetch = fetchMock as unknown as typeof fetch;
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(
+      JSON.stringify({ timestamp: Date.now(), data: { quickex: { id: 'C9' } }, etag: 'W/"x"' }),
+    );
+    const result = await ContractRegistryService.sync('http://localhost/');
+    expect((fetchMock.mock.calls[0] as unknown[])[0]).toBe('http://localhost/contracts/registry');
+    expect(result.source).toBe('cache');
+    expect(result.registry.quickex.id).toBe('C9');
+  });
+});

@@ -3,7 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { QRPreview } from "@/components/QRPreview";
-import { PaymentWizard } from "@/components/PaymentWizard/PaymentWizard";
+import dynamic from "next/dynamic";
+const PaymentWizard = dynamic(
+  () => import("@/components/PaymentWizard/PaymentWizard").then((m) => m.PaymentWizard),
+  { ssr: false, loading: () => <div className="h-40 rounded-3xl bg-surface animate-pulse" aria-busy="true" /> },
+);
 import { NetworkBadge } from "@/components/NetworkBadge";
 import { useApi } from "@/hooks/useApi";
 import { getQuickexApiBase } from "@/lib/api";

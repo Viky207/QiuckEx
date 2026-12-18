@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import QRCode from "react-qr-code";
 import { Download, Copy } from "lucide-react";
+import { verifyPaymentLinkQR } from "../lib/qrLinkVerification";
 
 export type QRErrorCorrection = "L" | "M" | "Q" | "H";
 
@@ -22,6 +23,7 @@ export function QRPreview({
   isPaymentLink = false,
 }: QRPreviewProps) {
   const isValid = Boolean(value);
+  const verification = isPaymentLink ? verifyPaymentLinkQR(value) : null;
   const qrRef = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
 
@@ -131,6 +133,19 @@ export function QRPreview({
                 </p>
               )}
             </div>
+
+            {verification && isValid && (
+              <div data-testid="qr-checksum" className="flex flex-col items-center gap-1">
+                <div className="grid grid-cols-4 gap-0.5" aria-hidden="true">
+                  {verification.cells.map((c, i) => (
+                    <span key={i} className="w-3 h-3 rounded-sm" style={{ backgroundColor: `hsl(${c * 45} 70% 50%)` }} />
+                  ))}
+                </div>
+                <p className={`text-xs font-mono ${verification.valid ? "text-subtle" : "text-red-500"}`}>
+                  {verification.valid ? `Checksum ${verification.checksum}` : verification.reason}
+                </p>
+              </div>
+            )}
 
             {isValid && (
               <div className="flex gap-2 justify-center">
