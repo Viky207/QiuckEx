@@ -486,3 +486,60 @@ describe("Mobile Offline, Background, and App-Restart Scenarios", () => {
     });
   });
 });
+
+describe("offline queue error outcomes (#791)", () => {
+  const httpError = (status: number) => Object.assign(new Error(`http ${status}`), { status });
+
+  beforeEach(async () => {
+    await clearOfflineQueue();
+    const q = require("../services/offline-queue");
+    q.resumeQueueAfterReauth();
+  });
+
+  it("persists the same idempotency key across reads and passes it to the handler", async () => {
+    const seen: any[] = [];
+    registerActionHandler("idem", async (_p: any, ctx: any) => { seen.push(ctx?.idempotencyKey); });
+    const a = await enqueueAction("idem", {});
+    const [stored] = await getOfflineQueue();
+    expect(stored.idempotencyKey).toBe(a.idempotencyKey);
+    await processOfflineQueue();
+    expect(seen[0]).toBe(a.idempotencyKey);
+  });
+
+  it("pauses on 401 without consuming an attempt", async () => {
+    registerActionHandler("auth", async () => { throw httpError(401); });
+    await enqueueAction("auth", {});
+    await processOfflineQueue();
+    const [item] = await getOfflineQueue();
+    expect(item.status).toBe("pending");
+    expect(require("../services/offline-queue").isQueueAuthPaused()).toBe(true);
+  });
+
+  it("surfaces 409 as conflict and quarantines permanent 400 without wedging later items", async () => {
+    const done = jest.fn();
+    registerActionHandler("conf", async () => { throw httpError(409); });
+    registerActionHandler("bad", async () => { throw httpError(400); });
+    registerActionHandler("ok", async () => { done(); });
+    await enqueueAction("conf", {});
+    await enqueueAction("bad", {});
+    await enqueueAction("ok", {});
+    await processOfflineQueue();
+    const q = await getOfflineQueue();
+    expect(q.map((i) => i.status)).toEqual(["conflict", "quarantined", "completed"]);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects enqueue beyond MAX_QUEUE_ITEMS", async () => {
+    for (let i = 0; i < 100; i++) await enqueueAction("ok", { i });
+    await expect(enqueueAction("ok", {})).rejects.toThrow(/full/);
+  });
+
+  it("reuses the persisted key after a crash mid-flush", async () => {
+    registerActionHandler("crash", async () => { throw httpError(503); });
+    const a = await enqueueAction("crash", {});
+    await retryQueuedAction(a.id, true);
+    const [after] = await getOfflineQueue();
+    expect(after.idempotencyKey).toBe(a.idempotencyKey);
+    expect(after.status).toBe("failed");
+  });
+});

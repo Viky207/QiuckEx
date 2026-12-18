@@ -1,11 +1,19 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+  MAX_QUEUE_ITEMS,
+  backoffDelayMs,
+  classifyQueueError,
+  generateIdempotencyKey,
+} from "./offline-queue-errors";
 
 export type QueueActionStatus =
   | "pending"
   | "retrying"
   | "failed"
   | "completed"
-  | "dead_letter";
+  | "dead_letter"
+  | "quarantined"
+  | "conflict";
 
 export interface QueuedAction<T = any> {
   id: string;
@@ -112,6 +120,16 @@ export async function enqueueAction<T = any>(
     }
   }
 
+  if (queue.length >= MAX_QUEUE_ITEMS) {
+    // Evict completed items first to protect AsyncStorage quota.
+    const kept = queue.filter((i) => i.status !== "completed");
+    queue.length = 0;
+    queue.push(...kept);
+    if (queue.length >= MAX_QUEUE_ITEMS) {
+      throw new Error(`Offline queue is full (max ${MAX_QUEUE_ITEMS} items)`);
+    }
+  }
+
   const newAction: QueuedAction<T> = {
     id: `act_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
     type,
@@ -121,7 +139,7 @@ export async function enqueueAction<T = any>(
     attempts: 0,
     maxAttempts: options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
     failureReason: null,
-    idempotencyKey: options?.idempotencyKey,
+    idempotencyKey: options?.idempotencyKey ?? generateIdempotencyKey(),
     dependsOn: options?.dependsOn?.filter(Boolean) ?? [],
   };
 
@@ -183,7 +201,10 @@ export async function updateQueueItem(
 
 // ── Handler Registry ─────────────────────────────────────────────────────────
 
-export type ActionHandler<T = any> = (payload: T) => Promise<void>;
+export type ActionHandler<T = any> = (
+  payload: T,
+  context?: { idempotencyKey?: string },
+) => Promise<void>;
 const handlers: Record<string, ActionHandler> = {};
 
 export function registerActionHandler<T = any>(
@@ -199,7 +220,7 @@ export function registerActionHandler<T = any>(
 export async function executeAction(action: QueuedAction): Promise<void> {
   const handler = handlers[action.type];
   if (handler) {
-    await handler(action.payload);
+    await handler(action.payload, { idempotencyKey: action.idempotencyKey });
     return;
   }
 
@@ -247,6 +268,18 @@ export function checkActionDependencies(
   }
 
   return { canExecute: true };
+}
+
+let authPaused = false;
+
+/** True while the queue is paused awaiting re-authentication (401). */
+export function isQueueAuthPaused(): boolean {
+  return authPaused;
+}
+
+/** Call after the user re-authenticates to resume replay. */
+export function resumeQueueAfterReauth(): void {
+  authPaused = false;
 }
 
 // ── Retry & Replay ───────────────────────────────────────────────────────────
@@ -326,10 +359,38 @@ export async function retryQueuedAction(
     });
     return updated;
   } catch (error: any) {
+    const kind = classifyQueueError(error);
+    const msg = error?.message || "Unknown error occurred";
+    if (kind === "auth") {
+      authPaused = true;
+      recordQueueTelemetry({ event: "blocked", actionId: id, type: action.type, error: "auth" });
+      return updateQueueItem(id, {
+        status: "pending",
+        failureReason: `Session expired (401): ${msg}`,
+      });
+    }
+    if (kind === "conflict") {
+      recordQueueTelemetry({ event: "fail", actionId: id, type: action.type, error: "conflict" });
+      return updateQueueItem(id, {
+        status: "conflict",
+        attempts: action.attempts + 1,
+        failureReason: `Conflict (409): ${msg}`,
+        nextRetryAt: undefined,
+      });
+    }
+    if (kind === "terminal") {
+      recordQueueTelemetry({ event: "dead_letter", actionId: id, type: action.type, error: msg });
+      return updateQueueItem(id, {
+        status: "quarantined",
+        attempts: action.attempts + 1,
+        failureReason: `Rejected permanently: ${msg}`,
+        nextRetryAt: undefined,
+      });
+    }
     const nextAttempts = action.attempts + 1;
     const isDeadLetter = nextAttempts >= maxAttempts;
     const reason = error?.message || "Unknown error occurred";
-    const delayMs = Math.min(60000, Math.pow(2, action.attempts) * 1000);
+    const delayMs = backoffDelayMs(action.attempts);
     const failureReason = isDeadLetter
       ? `Max retry attempts (${maxAttempts}) exceeded: ${reason}`
       : reason;
@@ -388,6 +449,7 @@ export async function cancelQueuedAction(
  * Runs multiple rounds so newly unblocked dependent actions execute in the same replay cycle.
  */
 export async function processOfflineQueue(): Promise<void> {
+  if (authPaused) return;
   let progress = true;
   let iterations = 0;
   const maxIterations = 20;
@@ -404,6 +466,7 @@ export async function processOfflineQueue(): Promise<void> {
     if (executableItems.length === 0) break;
 
     for (const item of executableItems) {
+      if (authPaused) return;
       const currentQueue = await getOfflineQueue();
       const depCheck = checkActionDependencies(item, currentQueue);
       if (depCheck.canExecute || depCheck.dependencyFailed) {

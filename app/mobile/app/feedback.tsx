@@ -129,8 +129,20 @@ export default function FeedbackScreen() {
         context,
       );
 
+      if (result.status === 'queued') {
+        Alert.alert(
+          'Saved offline',
+          `You appear to be offline. Your feedback (ref ${result.correlationId}) will be sent automatically when you reconnect.`,
+          [
+            { text: 'Share instead', onPress: () => exportPayload(formatFeedbackForExport(result.payload)) },
+            { text: 'OK', onPress: () => router.back() },
+          ],
+        );
+        return;
+      }
+
       if (result.status === 'submitted') {
-        Alert.alert('Thanks!', 'Your feedback was sent.', [
+        Alert.alert('Thanks!', result.referenceId ? `Your feedback was sent. Reference: ${result.referenceId}` : 'Your feedback was sent.', [
           { text: 'OK', onPress: () => router.back() },
         ]);
         return;

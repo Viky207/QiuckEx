@@ -9,6 +9,7 @@ import {
   ScrollView,
 } from "react-native";
 import QRCode from "react-native-qrcode-svg";
+import { SendQuotePanel, type SendQuoteConfig } from "./SendQuotePanel";
 
 export type SendWizardAsset = {
   id: string;
@@ -63,14 +64,20 @@ export function isStepValid(step: number, state: SendWizardState): boolean {
 interface SendWizardProps {
   assets: SendWizardAsset[];
   onSubmit: (state: SendWizardState) => void;
+  /** When set, review shows a live quote and gates submit on a fresh one. */
+  quoteConfig?: SendQuoteConfig;
 }
 
-export default function SendWizard({ assets, onSubmit }: SendWizardProps) {
+export default function SendWizard({ assets, onSubmit, quoteConfig }: SendWizardProps) {
+  const [quoteReady, setQuoteReady] = useState(false);
   const [step, setStep] = useState(0);
   const [state, setState] = useState<SendWizardState>(INITIAL_STATE);
 
   const canGoNext = useMemo(() => isStepValid(step, state), [step, state]);
-  const canSubmit = useMemo(() => isStepValid(3, state), [state]);
+  const canSubmit = useMemo(
+    () => isStepValid(3, state) && (!quoteConfig || quoteReady),
+    [state, quoteConfig, quoteReady],
+  );
 
   const goNext = useCallback(() => {
     if (canGoNext && step < STEP_LABELS.length - 1) {
@@ -122,6 +129,9 @@ export default function SendWizard({ assets, onSubmit }: SendWizardProps) {
       )}
 
       {step === 3 && <ReviewStep state={state} />}
+      {step === 3 && quoteConfig && (
+        <SendQuotePanel config={quoteConfig} amount={state.amount} onReadyChange={setQuoteReady} />
+      )}
 
       <View style={styles.navRow}>
         <TouchableOpacity

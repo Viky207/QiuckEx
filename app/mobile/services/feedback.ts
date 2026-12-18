@@ -18,6 +18,8 @@ import {
   STELLAR_NETWORK,
 } from '../src/config/build';
 import { redactContext, redactFeedbackText } from '../utils/feedback-redaction';
+import { scrubFeedbackSecrets } from '../utils/feedback-scrub';
+import { enqueueAction, registerActionHandler } from './offline-queue';
 
 export type FeedbackCategory = 'bug' | 'idea' | 'question' | 'other';
 
@@ -77,7 +79,8 @@ export interface FeedbackContext {
 }
 
 export type FeedbackResult =
-  | { status: 'submitted'; payload: FeedbackPayload }
+  | { status: 'submitted'; payload: FeedbackPayload; referenceId?: string; correlationId?: string }
+  | { status: 'queued'; payload: FeedbackPayload; correlationId: string }
   | { status: 'exported'; payload: FeedbackPayload; reason: string };
 
 /**
@@ -116,12 +119,12 @@ export function buildFeedbackPayload(
 
   return {
     category: input.category,
-    title: redactFeedbackText(input.title.trim()),
-    description: redactFeedbackText(input.description.trim()),
+    title: scrubFeedbackSecrets(input.title.trim()),
+    description: scrubFeedbackSecrets(input.description.trim()),
     // Screenshot URIs are local file paths — keep them but redact defensively
     // in case a path embeds a key or address.
     screenshots: redactContext(attachments.screenshots ?? []),
-    logs: attachments.logs ? redactFeedbackText(attachments.logs) : undefined,
+    logs: attachments.logs ? scrubFeedbackSecrets(attachments.logs) : undefined,
     metadata: buildFeedbackMetadata(context),
     redacted: true,
   };
@@ -148,13 +151,19 @@ export async function submitFeedback(
     };
   }
 
+  const correlationId = newCorrelationId();
   try {
     const response = await doFetch(`${context.apiUrl}/feedback`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Correlation-Id': correlationId },
       body: JSON.stringify(payload),
       signal: options?.signal,
     });
+
+    if (response.status === 503 || response.status >= 500) {
+      // Transient: keep the report and retry from the offline queue.
+      return enqueueFeedback(context.apiUrl, payload, correlationId, `Backend returned status ${response.status}.`);
+    }
 
     if (!response.ok) {
       return {
@@ -164,15 +173,69 @@ export async function submitFeedback(
       };
     }
 
-    return { status: 'submitted', payload };
+    let referenceId: string | undefined;
+    try {
+      const body = await response.json();
+      const ref = body?.referenceId ?? body?.id ?? body?.reference;
+      referenceId = ref ? String(ref) : undefined;
+    } catch {
+      // Body is optional.
+    }
+    return { status: 'submitted', payload, referenceId, correlationId };
   } catch (error) {
-    return {
-      status: 'exported',
+    // Network failure / offline: queue automatically; export stays available.
+    return enqueueFeedback(
+      context.apiUrl,
       payload,
-      reason: error instanceof Error ? error.message : 'Failed to reach backend.',
-    };
+      correlationId,
+      error instanceof Error ? error.message : 'Failed to reach backend.',
+    );
   }
 }
+
+function newCorrelationId(): string {
+  return `fb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export const FEEDBACK_QUEUE_ACTION = 'feedback.submit';
+
+async function enqueueFeedback(
+  apiUrl: string,
+  payload: FeedbackPayload,
+  correlationId: string,
+  reason: string,
+): Promise<FeedbackResult> {
+  try {
+    await enqueueAction(
+      FEEDBACK_QUEUE_ACTION,
+      { apiUrl, payload, correlationId },
+      { idempotencyKey: correlationId },
+    );
+    return { status: 'queued', payload, correlationId };
+  } catch {
+    return { status: 'exported', payload, reason };
+  }
+}
+
+// Replays queued feedback on reconnect; status is attached so the queue can
+// classify 4xx as terminal and 5xx as transient.
+registerActionHandler(
+  FEEDBACK_QUEUE_ACTION,
+  async (data: { apiUrl: string; payload: FeedbackPayload; correlationId: string }, ctx) => {
+    const res = await fetch(`${data.apiUrl}/feedback`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Correlation-Id': data.correlationId,
+        'Idempotency-Key': ctx?.idempotencyKey ?? data.correlationId,
+      },
+      body: JSON.stringify(data.payload),
+    });
+    if (!res.ok) {
+      throw Object.assign(new Error(`Feedback replay failed (${res.status})`), { status: res.status });
+    }
+  },
+);
 
 /**
  * Render a feedback payload as human-readable text for clipboard/share export.
