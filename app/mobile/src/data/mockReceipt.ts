@@ -1,5 +1,11 @@
 import type { ReceiptData } from '../types/receipt';
 
+// Fixtures are for __tests__ and dev-preview screens only; never in production.
+declare const __DEV__: boolean | undefined;
+if (typeof __DEV__ !== 'undefined' && !__DEV__ && process.env['NODE_ENV'] === 'production') {
+  throw new Error('mockReceipt fixtures must not be loaded in production builds');
+}
+
 export const mockReceiptPending: ReceiptData = {
   id: 'rec_test_001',
   amount: '50.00',

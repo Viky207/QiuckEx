@@ -9,6 +9,9 @@ import {
 } from 'react-native';
 import { useTheme } from '../hooks/useTheme';
 import { themeTokens } from '../theme/tokens';
+import { useWalletContext } from '../../hooks/useWalletContext';
+import { loadInbox, markReadAndSync, purgeInboxCaches } from '../../services/notification-inbox-store';
+import type { InAppNotificationDto } from '../../services/in-app-notifications';
 
 type NotificationType = 'payment_received' | 'payment_sent' | 'system';
 
@@ -23,53 +26,52 @@ interface Notification {
   asset?: string;
 }
 
-const MOCK_NOTIFICATIONS: Notification[] = [
-  {
-    id: '1',
-    type: 'payment_received',
-    title: 'Payment Received',
-    message: 'Alice sent you a payment',
-    timestamp: '2 min ago',
-    read: false,
-    amount: '50.00',
-    asset: 'USDC',
-  },
-  {
-    id: '2',
-    type: 'payment_sent',
-    title: 'Payment Sent',
-    message: 'You paid Bob for design work',
-    timestamp: '1 hour ago',
-    read: true,
-    amount: '120.00',
-    asset: 'XLM',
-  },
-  {
-    id: '3',
-    type: 'system',
-    title: 'Welcome to QuickEx',
-    message: 'Your account is ready. Start receiving payments!',
-    timestamp: '2 days ago',
-    read: true,
-  },
-];
+function toScreenNotification(n: InAppNotificationDto): Notification {
+  const t = n.eventType.toLowerCase();
+  return {
+    id: n.id,
+    type: t.includes('received') ? 'payment_received' : t.includes('sent') ? 'payment_sent' : 'system',
+    title: n.title,
+    message: n.body,
+    timestamp: new Date(n.createdAt).toLocaleString(),
+    read: n.read,
+  };
+}
 
 export function NotificationScreen() {
   const { color, isDark, tokens } = useTheme();
   const [refreshing, setRefreshing] = React.useState(false);
-  const [notifications, setNotifications] = React.useState(MOCK_NOTIFICATIONS);
+  const { publicKey } = useWalletContext() as { publicKey?: string };
+  const [notifications, setNotifications] = React.useState<Notification[]>([]);
+  const [offline, setOffline] = React.useState(false);
+
+  const load = React.useCallback(async () => {
+    if (!publicKey) {
+      setNotifications([]);
+      return;
+    }
+    const view = await loadInbox(publicKey);
+    setOffline(view.source !== 'network');
+    setNotifications(view.items.map(toScreenNotification));
+  }, [publicKey]);
+
+  React.useEffect(() => {
+    // Account switch: drop other accounts' caches immediately.
+    purgeInboxCaches(publicKey ?? null).then(load);
+  }, [publicKey, load]);
 
   const styles = themedStyles({ color, isDark, tokens });
 
   const onRefresh = React.useCallback(() => {
     setRefreshing(true);
-    setTimeout(() => setRefreshing(false), 1500);
-  }, []);
+    load().finally(() => setRefreshing(false));
+  }, [load]);
 
   const markAsRead = (id: string) => {
     setNotifications((prev) =>
       prev.map((n) => (n.id === id ? { ...n, read: true } : n))
     );
+    if (publicKey) markReadAndSync(publicKey, id);
   };
 
   const renderItem = ({ item }: { item: Notification }) => (
@@ -110,7 +112,9 @@ export function NotificationScreen() {
         ListEmptyComponent={
           <View style={styles.emptyState}>
             <Text style={styles.emptyIcon}>🔔</Text>
-            <Text style={styles.emptyTitle}>No notifications yet</Text>
+            <Text style={styles.emptyTitle}>
+              {offline ? "You're offline" : 'No notifications yet'}
+            </Text>
             <Text style={styles.emptyDesc}>
               When you receive payments or updates, they'll appear here.
             </Text>
