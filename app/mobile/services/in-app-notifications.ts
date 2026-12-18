@@ -1,13 +1,10 @@
 import Constants from "expo-constants";
+import { getApiBaseUrl as resolveApiBaseUrl } from "../src/config/mobile-api-base-url";
 
 /**
  * Low-level client for backend in-app notification read-state APIs.
  * Set EXPO_PUBLIC_API_URL in your .env file.
  */
-const API_BASE_URL =
-  (Constants.expoConfig?.extra?.apiUrl as string | undefined) ??
-  process.env["EXPO_PUBLIC_API_URL"] ??
-  "http://localhost:4000";
 
 export interface InAppNotificationDto {
   id: string;
@@ -48,7 +45,7 @@ export class InAppNotificationApiError extends Error {
 }
 
 function getApiBaseUrl() {
-  return API_BASE_URL.replace(/\/$/, "");
+  return resolveApiBaseUrl();
 }
 
 async function requestJson<T>(

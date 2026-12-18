@@ -24,11 +24,8 @@ import {
 } from "../utils/submissionGuard";
 import { useTheme } from "../src/theme/ThemeContext";
 import { useNetworkStatus } from "../hooks/use-network-status";
+import { getApiBaseUrl } from "../src/config/mobile-api-base-url";
 
-const API_BASE_URL =
-  (Constants.expoConfig?.extra?.apiUrl as string | undefined) ??
-  process.env["EXPO_PUBLIC_API_URL"] ??
-  "http://localhost:4000";
 
 type VerifiedAsset = {
   code: string;
@@ -79,7 +76,7 @@ export default function LinkGeneratorScreen() {
     (async () => {
       setAssetsLoading(true);
       try {
-        const res = await fetch(`${API_BASE_URL}/stellar/verified-assets`);
+        const res = await fetch(`${getApiBaseUrl()}/stellar/verified-assets`);
         if (!res.ok) throw new Error("HTTP " + res.status);
         const json = await res.json();
         if (!cancelled) {
@@ -108,7 +105,7 @@ export default function LinkGeneratorScreen() {
     let cancelled = false;
     setMerchantAcceptedAssets(null);
     setRecipientAssetCode("USDC");
-    const url = new URL(`${API_BASE_URL}/merchant/payment-preferences`);
+    const url = new URL(`${getApiBaseUrl()}/merchant/payment-preferences`);
     url.searchParams.set("publicKey", form.destination);
     void fetch(url.toString(), { cache: "no-store" })
       .then(async (response) => {
@@ -189,7 +186,7 @@ export default function LinkGeneratorScreen() {
 
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/links/metadata`, {
+      const res = await fetch(`${getApiBaseUrl()}/links/metadata`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

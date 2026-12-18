@@ -1,4 +1,4 @@
-import { API_URL } from '../src/config/build';
+import { getApiBaseUrl } from '../src/config/mobile-api-base-url';
 
 export interface EscrowSummary {
   id: string;
@@ -13,7 +13,7 @@ export interface EscrowSummary {
 }
 
 export async function fetchEscrowSummary(escrowId: string): Promise<EscrowSummary> {
-  const baseUrl = API_URL.replace(/\/$/, '');
+  const baseUrl = getApiBaseUrl();
   let response: Response;
 
   try {

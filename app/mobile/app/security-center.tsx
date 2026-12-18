@@ -11,6 +11,13 @@ import {
 } from "@/services/wallet-session";
 import { getSessionExpiryExplanation } from "@/services/security";
 import { useTheme } from "../src/theme/ThemeContext";
+import {
+  loadSessionTelemetry,
+  revokeOtherSessions,
+  revokeRemoteSession,
+  type LoginRecord,
+  type SessionRecord,
+} from "@/services/session-telemetry";
 import { CrashReportingService } from "@/services/CrashReportingService";
 import {
   MIN_TOUCH_TARGET,
@@ -26,21 +33,8 @@ interface SecurityCheckItem {
   actionLink?: string;
 }
 
-interface ActiveSession {
-  id: string;
-  device: string;
-  location: string;
-  lastActive: string;
-  isCurrent: boolean;
-}
-
-interface LoginHistory {
-  id: string;
-  timestamp: string;
-  device: string;
-  location: string;
-  status: 'success' | 'failed';
-}
+type ActiveSession = SessionRecord;
+type LoginHistory = LoginRecord;
 
 type TabType = 'overview' | 'sessions' | 'history' | 'setup' | 'tips';
 
@@ -77,67 +71,14 @@ const SECURITY_TIPS = [
   },
 ];
 
-const MOCK_SESSIONS: ActiveSession[] = [
-  {
-    id: 'session-1',
-    device: 'iPhone 15 Pro',
-    location: 'Lagos, Nigeria',
-    lastActive: '2 minutes ago',
-    isCurrent: true,
-  },
-  {
-    id: 'session-2',
-    device: 'MacBook Pro',
-    location: 'Lagos, Nigeria',
-    lastActive: '2 hours ago',
-    isCurrent: false,
-  },
-  {
-    id: 'session-3',
-    device: 'iPad Air',
-    location: 'Abuja, Nigeria',
-    lastActive: '1 day ago',
-    isCurrent: false,
-  },
-];
-
-const MOCK_LOGIN_HISTORY: LoginHistory[] = [
-  {
-    id: 'login-1',
-    timestamp: new Date(Date.now() - 2 * 60000).toISOString(),
-    device: 'iPhone 15 Pro',
-    location: 'Lagos, Nigeria',
-    status: 'success',
-  },
-  {
-    id: 'login-2',
-    timestamp: new Date(Date.now() - 2 * 3600000).toISOString(),
-    device: 'MacBook Pro',
-    location: 'Lagos, Nigeria',
-    status: 'success',
-  },
-  {
-    id: 'login-3',
-    timestamp: new Date(Date.now() - 24 * 3600000).toISOString(),
-    device: 'iPad Air',
-    location: 'Abuja, Nigeria',
-    status: 'success',
-  },
-  {
-    id: 'login-4',
-    timestamp: new Date(Date.now() - 48 * 3600000).toISOString(),
-    device: 'Unknown Device',
-    location: 'Port Harcourt, Nigeria',
-    status: 'failed',
-  },
-];
-
 export default function SecurityCenterScreen() {
   const { theme } = useTheme();
   const { isBiometricAvailable, hasPinConfigured, settings, setBiometricLockEnabled } = useSecurity();
   const [securityItems, setSecurityItems] = useState<SecurityCheckItem[]>([]);
   const [activeTab, setActiveTab] = useState<TabType>('overview');
-  const [sessions, setSessions] = useState<ActiveSession[]>(MOCK_SESSIONS);
+  const [sessions, setSessions] = useState<ActiveSession[]>([]);
+  const [loginHistory, setLoginHistory] = useState<LoginHistory[]>([]);
+  const [remoteUnavailable, setRemoteUnavailable] = useState<string | null>(null);
   const [walletSession, setWalletSession] = useState<unknown>(null);
   const [sessionExplanation, setSessionExplanation] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -227,6 +168,17 @@ export default function SecurityCenterScreen() {
     void loadSecurityItems();
   }, [isBiometricAvailable, hasPinConfigured, settings]);
 
+  const loadTelemetry = useCallback(async () => {
+    const t = await loadSessionTelemetry();
+    setSessions([...(t.current ? [t.current] : []), ...t.others]);
+    setLoginHistory(t.history);
+    setRemoteUnavailable(t.remote === 'ok' ? null : t.remoteReason ?? 'Remote session history is unavailable.');
+  }, []);
+
+  useEffect(() => {
+    void loadTelemetry();
+  }, [loadTelemetry]);
+
   useEffect(() => {
     void loadSecurityStatus();
   }, [loadSecurityStatus]);
@@ -240,14 +192,37 @@ export default function SecurityCenterScreen() {
         {
           text: 'Revoke',
           style: 'destructive',
-          onPress: () => {
-            CrashReportingService.recordUserAction('Session revoked', { sessionId });
-            setSessions(sessions.filter(s => s.id !== sessionId));
-            Alert.alert('Session Revoked', 'You have been signed out from this device.');
+          onPress: async () => {
+            try {
+              await revokeRemoteSession(sessionId);
+              CrashReportingService.recordUserAction('Session revoked', { sessionId });
+              setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+              Alert.alert('Session Revoked', 'That session has been signed out.');
+            } catch {
+              Alert.alert('Could not revoke', 'The session was not revoked. Check your connection and try again.');
+            }
           },
         },
       ],
     );
+  };
+
+  const handleSignOutOthers = () => {
+    Alert.alert('Sign out all other sessions', 'Every session except this device will be signed out.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Sign out others',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await revokeOtherSessions();
+            setSessions((prev) => prev.filter((s) => s.isCurrent));
+          } catch {
+            Alert.alert('Could not sign out', 'Other sessions were not signed out. Try again when online.');
+          }
+        },
+      },
+    ]);
   };
 
   const getStatusColor = (status: string) => {
@@ -392,6 +367,16 @@ export default function SecurityCenterScreen() {
         Active Sessions ({sessions.length})
       </Text>
 
+      {remoteUnavailable && (
+        <Text accessibilityRole="alert" style={[styles.historyDetails, { color: theme.textSecondary }]}>
+          Remote session history is unavailable: {remoteUnavailable} Only this device is shown.
+        </Text>
+      )}
+      {!remoteUnavailable && sessions.some((s) => !s.isCurrent) && (
+        <Pressable accessibilityRole="button" onPress={handleSignOutOthers} style={[styles.revokeButton, { borderColor: '#EF4444' }]}>
+          <Text style={[styles.revokeButtonText, { color: '#EF4444' }]}>Sign out all other sessions</Text>
+        </Pressable>
+      )}
       {sessions.map((session) => (
         <View
           key={session.id}
@@ -417,7 +402,7 @@ export default function SecurityCenterScreen() {
                 {session.location}
               </Text>
               <Text style={[styles.sessionTime, { color: theme.textTertiary }]}>
-                Last active: {session.lastActive}
+                Last active: {session.lastActive ? new Date(session.lastActive).toLocaleString() : "unknown"}
               </Text>
             </View>
           </View>
@@ -447,7 +432,14 @@ export default function SecurityCenterScreen() {
         Login History
       </Text>
 
-      {MOCK_LOGIN_HISTORY.map((login) => (
+      {remoteUnavailable ? (
+        <Text accessibilityRole="alert" style={[styles.historyDetails, { color: theme.textSecondary }]}>
+          Login history is unavailable: {remoteUnavailable}
+        </Text>
+      ) : loginHistory.length === 0 ? (
+        <Text style={[styles.historyDetails, { color: theme.textSecondary }]}>No login activity recorded.</Text>
+      ) : null}
+      {loginHistory.map((login) => (
         <View
           key={login.id}
           style={[

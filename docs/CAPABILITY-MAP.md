@@ -228,3 +228,5 @@ A separate env-var rollback guard exists at `app/backend/flags.js` (`FEATURE_<NA
 - **Promoting a capability to Live?** Follow the 9-point checklist in [CONTRIBUTOR-CAPABILITY-SELECTION-GUIDE.md](./CONTRIBUTOR-CAPABILITY-SELECTION-GUIDE.md).
 - **Preparing for Mainnet?** Verify the five promotion gateways and multisig approvals defined in [MAINNET-PROMOTION-AND-GOVERNANCE.md](./MAINNET-PROMOTION-AND-GOVERNANCE.md).
 - **Changing a flow's status?** Update the relevant row **in the same PR**, using only the four status terms defined above. If the change also touches endpoint wiring, update [BACKEND-CLIENT-CONTRACT-MAP.md](./BACKEND-CLIENT-CONTRACT-MAP.md) too.
+
+> **Update (mobile API base URL, #784):** mobile services now resolve the base URL through `app/mobile/src/config/mobile-api-base-url.ts` (https-only outside `__DEV__`; unset falls back to the environment default, not `localhost:3000`). Remaining call sites still to migrate: `app/_layout.tsx`, `app/payment-confirmation.tsx`, `services/contract-registry.ts`, `services/feedback.ts` (and `app.config.ts` build-time default). The drift regression test lists these as `PENDING_MIGRATION`.

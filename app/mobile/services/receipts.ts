@@ -1,5 +1,6 @@
 import Constants from 'expo-constants';
 import type { ReceiptData } from '../types/receipt';
+import { getApiBaseUrl } from '../src/config/mobile-api-base-url';
 
 /**
  * Native Receipt Verification Service
@@ -10,10 +11,6 @@ import type { ReceiptData } from '../types/receipt';
  * Preserves self-custody, financial invariants, and supports degraded-mode offline verification.
  */
 
-const API_BASE_URL =
-  (Constants.expoConfig?.extra?.apiUrl as string | undefined) ??
-  process.env['EXPO_PUBLIC_API_URL'] ??
-  'http://localhost:4000';
 
 export type ReceiptVerificationErrorCode =
   | 'UNAUTHORIZED'
@@ -187,7 +184,7 @@ export async function verifyReceiptAgainstApi(
       }
 
       // First check hash verification if canonical parameters are available
-      const verifyUrl = `${API_BASE_URL}/v1/receipts/verify-hash`;
+      const verifyUrl = `${getApiBaseUrl()}/v1/receipts/verify-hash`;
       const response = await fetch(verifyUrl, {
         method: 'POST',
         headers,

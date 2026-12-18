@@ -1,6 +1,7 @@
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import { ENVIRONMENTS, EnvironmentId, EnvironmentConfig } from '../src/config/environment';
+import { getApiBaseUrl } from '../src/config/mobile-api-base-url';
 
 /**
  * Release-Build Network & Environment Parity Service
@@ -10,10 +11,6 @@ import { ENVIRONMENTS, EnvironmentId, EnvironmentConfig } from '../src/config/en
  * between iOS and Android release builds and against backend environment parity checks.
  */
 
-const API_BASE_URL =
-  (Constants.expoConfig?.extra?.apiUrl as string | undefined) ??
-  process.env['EXPO_PUBLIC_API_URL'] ??
-  'http://localhost:4000';
 
 export type ParityErrorCode =
   | 'CONFIG_MISMATCH'
@@ -171,7 +168,7 @@ export async function verifyEnvironmentParity(
       environment === 'production'
         ? 'to.quickex.app'
         : `to.quickex.app.${environment}`,
-    apiUrl: ENVIRONMENTS[environment]?.apiUrl || API_BASE_URL,
+    apiUrl: ENVIRONMENTS[environment]?.apiUrl || getApiBaseUrl(),
     stellarNetwork: ENVIRONMENTS[environment]?.stellarNetwork || 'mainnet',
     buildNumber: '1',
     schemes: ['quickex', 'https'],
@@ -217,7 +214,7 @@ export async function verifyEnvironmentParity(
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/environment-parity/status`, {
+      const response = await fetch(`${getApiBaseUrl()}/api/environment-parity/status`, {
         signal: controller.signal,
         headers: { Accept: 'application/json' },
       });

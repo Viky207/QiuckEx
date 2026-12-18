@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
+import { compareSemver, fetchReleaseManifest } from './release-manifest';
 
 export interface AppVersion {
   version: string;
@@ -29,102 +30,46 @@ const UPDATE_HISTORY_KEY = 'quickex.update_history';
 const LAST_UPDATE_CHECK_KEY = 'quickex.last_update_check';
 const SKIPPED_VERSION_KEY = 'quickex.skipped_version';
 
-// Mock version data - in production, this would come from your backend API
-const VERSION_DATA: Record<string, AppVersion> = {
-  '1.0.0': {
-    version: '1.0.0',
-    releaseDate: '2024-01-15',
-    releaseNotes: ['Initial release'],
-    minRequiredVersion: '1.0.0',
-    downloadUrl: 'https://apps.apple.com/app/quickex',
-  },
-  '1.1.0': {
-    version: '1.1.0',
-    releaseDate: '2024-02-20',
-    releaseNotes: [
-      'Added biometric authentication',
-      'Improved transaction history',
-      'Security patches',
-    ],
-    minRequiredVersion: '1.0.0',
-    downloadUrl: 'https://apps.apple.com/app/quickex',
-  },
-  '1.2.0': {
-    version: '1.2.0',
-    releaseDate: '2024-03-10',
-    releaseNotes: [
-      'Critical security fix',
-      'Enhanced QR code scanning',
-      'Performance improvements',
-    ],
-    minRequiredVersion: '1.1.0',
-    downloadUrl: 'https://apps.apple.com/app/quickex',
-  },
-  '2.0.0': {
-    version: '2.0.0',
-    releaseDate: '2024-04-01',
-    releaseNotes: [
-      'Major redesign with new UI',
-      'Added crash reporting',
-      'Multi-network support',
-      'Enhanced security features',
-    ],
-    minRequiredVersion: '1.2.0',
-    downloadUrl: 'https://apps.apple.com/app/quickex',
-  },
-};
-
 export class AppUpdateService {
   static getCurrentVersion(): string {
     return Constants.expoConfig?.version || '1.0.0';
   }
 
-  static getLatestVersion(): string {
-    const versions = Object.keys(VERSION_DATA).sort((a, b) => {
-      const aParts = a.split('.').map(Number);
-      const bParts = b.split('.').map(Number);
-      for (let i = 0; i < 3; i++) {
-        if ((aParts[i] || 0) !== (bParts[i] || 0)) {
-          return (aParts[i] || 0) - (bParts[i] || 0);
-        }
-      }
-      return 0;
-    });
-    return versions[versions.length - 1] || '1.0.0';
-  }
-
   static compareVersions(v1: string, v2: string): number {
-    const p1 = v1.split('.').map(Number);
-    const p2 = v2.split('.').map(Number);
-    for (let i = 0; i < 3; i++) {
-      if ((p1[i] || 0) > (p2[i] || 0)) return 1;
-      if ((p1[i] || 0) < (p2[i] || 0)) return -1;
-    }
-    return 0;
+    return compareSemver(v1, v2) ?? 0;
   }
 
   static async checkForUpdates(): Promise<UpdateCheckResult> {
     const currentVersion = this.getCurrentVersion();
-    const latestVersion = this.getLatestVersion();
-    const versionData = VERSION_DATA[latestVersion];
+    const manifest = await fetchReleaseManifest(currentVersion);
 
-    const isUpdateAvailable = this.compareVersions(latestVersion, currentVersion) > 0;
-    const isForceUpdate = isUpdateAvailable &&
-      versionData &&
-      this.compareVersions(currentVersion, versionData.minRequiredVersion) < 0;
+    // Fail open when no manifest is available.
+    if (!manifest) {
+      return {
+        currentVersion,
+        latestVersion: currentVersion,
+        isUpdateAvailable: false,
+        isForceUpdate: false,
+        releaseNotes: [],
+        downloadUrl: '',
+      };
+    }
+
+    const isUpdateAvailable = compareSemver(manifest.latestVersion, currentVersion) === 1;
+    const isForceUpdate = compareSemver(currentVersion, manifest.minRequiredVersion) === -1;
 
     await AsyncStorage.setItem(
       LAST_UPDATE_CHECK_KEY,
-      JSON.stringify({ timestamp: Date.now(), version: latestVersion }),
+      JSON.stringify({ timestamp: Date.now(), version: manifest.latestVersion }),
     );
 
     return {
       currentVersion,
-      latestVersion,
-      isUpdateAvailable,
+      latestVersion: manifest.latestVersion,
+      isUpdateAvailable: isUpdateAvailable || isForceUpdate,
       isForceUpdate,
-      releaseNotes: versionData?.releaseNotes || [],
-      downloadUrl: versionData?.downloadUrl || '',
+      releaseNotes: manifest.releaseNotes,
+      downloadUrl: manifest.storeUrl,
     };
   }
 
