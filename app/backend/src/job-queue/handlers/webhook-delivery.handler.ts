@@ -12,7 +12,7 @@ import { JobHandler, Job, CancellationToken } from '../types';
 import { WebhookDeliveryPayload } from '../types/job-payloads.types';
 import { NotificationLogRepository } from '../../notifications/notification-log.repository';
 import { NotificationEventType } from '../../notifications/types/notification.types';
-import { redactResponseBody } from '../../notifications/webhook-payload-redaction';
+import { RESPONSE_BODY_MAX_BYTES, redactResponseBody } from '../../notifications/webhook-payload-redaction';
 
 /**
  * Error thrown for permanent job failures (no retry)
@@ -35,7 +35,7 @@ export class PermanentJobError extends Error {
 @Injectable()
 export class WebhookDeliveryHandler implements JobHandler<WebhookDeliveryPayload> {
   private readonly logger = new Logger(WebhookDeliveryHandler.name);
-  private readonly maxResponseBodyLength = 1000;
+  private readonly maxResponseBodyLength = RESPONSE_BODY_MAX_BYTES;
   private readonly requestTimeoutMs = 30000; // 30 seconds
 
   constructor(

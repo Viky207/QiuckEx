@@ -1,3 +1,4 @@
+import type { KeyRotationRecord } from "../usernames/key-rotation.types";
 import { Injectable, Logger } from "@nestjs/common";
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 
@@ -214,7 +215,11 @@ export class SupabaseService {
     username: string,
     expectedVersion: number,
     profile: Omit<EditableProfileRecord, "username" | "public_key" | "profile_version">,
-  ): Promise<{ status: "updated"; profile: EditableProfileRecord } | { status: "conflict" | "not_found" }> {
+  ): Promise<
+    | { status: "updated"; profile: EditableProfileRecord }
+    | { status: "conflict"; currentVersion: number }
+    | { status: "not_found" }
+  > {
     const { data, error } = await this.client
       .from("usernames")
       .update({ ...profile, profile_version: expectedVersion + 1 })
@@ -229,14 +234,83 @@ export class SupabaseService {
       return { status: "updated", profile: data as EditableProfileRecord };
     }
 
+    // The conditional update matched no row. Re-read the authoritative version
+    // so the client can reconcile; a missing row means the caller does not own it.
     const { data: current, error: lookupError } = await this.client
       .from("usernames")
-      .select("username")
+      .select("username, profile_version")
       .eq("username", username)
       .eq("public_key", publicKey)
       .maybeSingle();
     if (lookupError) this.handleError(lookupError);
-    return current ? { status: "conflict" } : { status: "not_found" };
+    return current
+      ? { status: "conflict", currentVersion: (current as { profile_version: number }).profile_version }
+      : { status: "not_found" };
+  }
+
+  async getKeyRotation(username: string): Promise<KeyRotationRecord | null> {
+    const { data, error } = await this.client
+      .from("username_key_rotations")
+      .select("username, old_public_key, new_public_key, status, announced_at, effective_at, grace_ends_at, activated_at, revoked_at, nonce")
+      .eq("username", username)
+      .order("announced_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) this.handleError(error);
+    if (!data) return null;
+
+    const row = data as Record<string, string | null>;
+    return {
+      username: row.username as string,
+      publicKey: row.old_public_key as string,
+      newPublicKey: row.new_public_key as string,
+      status: row.status as KeyRotationRecord["status"],
+      announcedAt: row.announced_at as string,
+      effectiveAt: row.effective_at as string,
+      graceEndsAt: row.grace_ends_at,
+      activatedAt: row.activated_at,
+      revokedAt: row.revoked_at,
+      nonce: row.nonce as string,
+    };
+  }
+
+  /** True when this nonce was already used to announce a rotation for the username. */
+  async hasKeyRotationNonce(username: string, nonce: string): Promise<boolean> {
+    const { data, error } = await this.client
+      .from("username_key_rotations")
+      .select("id")
+      .eq("username", username)
+      .eq("nonce", nonce)
+      .limit(1)
+      .maybeSingle();
+    if (error) this.handleError(error);
+    return data !== null;
+  }
+
+  /**
+   * Insert or update the rotation row for an announcement. The row is keyed by
+   * (username, nonce), so later status changes update the same announcement.
+   */
+  async upsertKeyRotation(record: KeyRotationRecord): Promise<void> {
+    const { error } = await this.client
+      .from("username_key_rotations")
+      .upsert(
+        {
+          username: record.username,
+          old_public_key: record.publicKey,
+          new_public_key: record.newPublicKey,
+          status: record.status,
+          announced_at: record.announcedAt,
+          effective_at: record.effectiveAt,
+          grace_ends_at: record.graceEndsAt,
+          activated_at: record.activatedAt,
+          revoked_at: record.revokedAt,
+          nonce: record.nonce,
+          idempotency_key: `${record.username}:${record.nonce}`,
+        },
+        { onConflict: "username,nonce" },
+      );
+    if (error) this.handleError(error);
   }
 
   async getUsername(username: string): Promise<SearchProfileResult | null> {

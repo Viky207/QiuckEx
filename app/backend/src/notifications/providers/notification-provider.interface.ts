@@ -7,6 +7,7 @@ import {
   normalizeApiVersion,
 } from "../webhook-event-versions";
 import {
+  RESPONSE_BODY_MAX_BYTES,
   redactResponseBody,
   redactWebhookPayload,
 } from "../webhook-payload-redaction";
@@ -198,7 +199,7 @@ export class ExpoPushProvider implements INotificationProvider {
 export class WebhookProvider implements INotificationProvider {
   readonly channel: NotificationChannel = "webhook";
   private readonly logger = new Logger(WebhookProvider.name);
-  private readonly maxResponseBodyLength = 1000;
+  private readonly maxResponseBodyLength = RESPONSE_BODY_MAX_BYTES;
 
   constructor(
     @Inject(MetricsService) private readonly metrics?: MetricsService,

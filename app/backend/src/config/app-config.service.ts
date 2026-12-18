@@ -224,6 +224,14 @@ export class AppConfigService {
   }
 
   /**
+   * Delay before an announced key rotation can be activated. The outgoing key
+   * may cancel during this window. Undefined falls back to the service default.
+   */
+  get keyRotationActivationDelayMs(): number | undefined {
+    return this.configService.get("KEY_ROTATION_ACTIVATION_DELAY_MS", { infer: true });
+  }
+
+  /**
    * Maximum number of items to cache for transactions
    */
   get cacheMaxItems(): number {
@@ -348,6 +356,19 @@ export class AppConfigService {
   /**
    * Admin override to disable lag guard temporarily
    */
+  get indexerLagWarnLedgers(): number {
+    return this.configService.get("INDEXER_LAG_WARN_LEDGERS", { infer: true });
+  }
+
+  get indexerLagCriticalLedgers(): number {
+    return this.configService.get("INDEXER_LAG_CRITICAL_LEDGERS", { infer: true });
+  }
+
+  /** How long lag must persist before the alert level changes. */
+  get indexerLagSustainedMs(): number {
+    return this.configService.get("INDEXER_LAG_SUSTAINED_MS", { infer: true });
+  }
+
   get indexerLagGuardOverride(): boolean {
     return this.configService.get("INDEXER_LAG_GUARD_OVERRIDE", { infer: true });
   }

@@ -8,6 +8,7 @@ import {
   Query,
   ServiceUnavailableException,
   UseGuards,
+  UseInterceptors,
 } from "@nestjs/common";
 import { ApiTags, ApiOperation, ApiResponse, ApiHeader } from "@nestjs/swagger";
 import { Type } from "class-transformer";
@@ -23,6 +24,7 @@ import {
 
 import { HorizonService } from "../transactions/horizon.service";
 import { ApiKeyGuard } from "../auth/guards/api-key.guard";
+import { DataFreshnessInterceptor } from "../indexer-lag/data-freshness.interceptor";
 
 export class RecentPaymentsQuery {
   @IsString()
@@ -54,6 +56,7 @@ export class RecentPaymentsQuery {
   required: false,
 })
 @UseGuards(ApiKeyGuard)
+@UseInterceptors(DataFreshnessInterceptor)
 @Controller("payments")
 export class PaymentsController {
   private readonly logger = new Logger(PaymentsController.name);

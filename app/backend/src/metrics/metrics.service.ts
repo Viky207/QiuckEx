@@ -24,6 +24,7 @@ export class MetricsService implements OnModuleInit {
   private indexerLagLedgers: client.Gauge<string>;
   private indexerLagGuardBlockedRequests: client.Counter<string>;
   private indexerLagGuardStatus: client.Gauge<string>;
+  private indexerLagAlertLevel: client.Gauge<string>;
   private abuseSignalsTotal: client.Counter<string>;
   private abuseSignalsHighScore: client.Counter<string>;
   private abuseSignalsByOutcome: client.Counter<string>;
@@ -175,6 +176,11 @@ export class MetricsService implements OnModuleInit {
         help: "Indexer lag guard status (0=disabled, 1=enabled, 2=overridden, 3=lagging)",
       });
 
+      this.indexerLagAlertLevel = new client.Gauge({
+        name: "indexer_lag_alert_level",
+        help: "Committed indexer lag alert level after hysteresis (0=ok, 1=warning, 2=critical)",
+      });
+
       this.abuseSignalsTotal = new client.Counter({
         name: "abuse_signals_total",
         help: "Total number of abuse signals recorded",
@@ -274,6 +280,7 @@ export class MetricsService implements OnModuleInit {
       this.register.registerMetric(this.indexerLagLedgers);
       this.register.registerMetric(this.indexerLagGuardBlockedRequests);
       this.register.registerMetric(this.indexerLagGuardStatus);
+      this.register.registerMetric(this.indexerLagAlertLevel);
       this.register.registerMetric(this.abuseSignalsTotal);
       this.register.registerMetric(this.abuseSignalsHighScore);
       this.register.registerMetric(this.abuseSignalsByOutcome);
@@ -605,6 +612,13 @@ export class MetricsService implements OnModuleInit {
     if (!this.initialized || !this.indexerLagGuardBlockedRequests) return;
     try {
       this.indexerLagGuardBlockedRequests.labels(method, route).inc();
+    } catch (error) {}
+  }
+
+  setIndexerLagAlertLevel(level: 0 | 1 | 2) {
+    if (!this.initialized || !this.indexerLagAlertLevel) return;
+    try {
+      this.indexerLagAlertLevel.set(level);
     } catch (error) {}
   }
 

@@ -1,11 +1,13 @@
-import { Controller, Get, Query, UsePipes, ValidationPipe } from '@nestjs/common';
+import { Controller, Get, Query, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { DashboardFeedService } from './dashboard-feed.service';
 import { GetFeedQueryDto } from './dto/get-feed.dto';
 import type { FeedResponse } from './dashboard-feed.types';
+import { DataFreshnessInterceptor } from '../indexer-lag/data-freshness.interceptor';
 
 @ApiTags('Dashboard Feed')
 @Controller('dashboard-feed')
+@UseInterceptors(DataFreshnessInterceptor)
 @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
 export class DashboardFeedController {
   constructor(private readonly feedService: DashboardFeedService) {}

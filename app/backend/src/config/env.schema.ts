@@ -196,6 +196,13 @@ export const envSchema = Joi.object({
     .optional()
     .description("Max usernames per wallet (optional; omit for no limit)"),
 
+  // Key rotation activation delay in ms (default 24h). Cancellation is allowed until it elapses.
+  KEY_ROTATION_ACTIVATION_DELAY_MS: Joi.number()
+    .integer()
+    .min(0)
+    .optional()
+    .description("Key rotation activation delay in milliseconds (default 86400000)"),
+
   // Cache configuration for transactions
   CACHE_MAX_ITEMS: Joi.number()
     .integer()
@@ -488,6 +495,23 @@ export const envSchema = Joi.object({
     .default(false)
     .description("Admin override to disable lag guard temporarily (for emergencies)"),
 
+  // ── Indexer lag alerting (issue #743) ────────────────────────────────────
+  INDEXER_LAG_WARN_LEDGERS: Joi.number()
+    .integer()
+    .min(1)
+    .default(10)
+    .description("Lag in ledgers that raises a warning and marks data as stale"),
+  INDEXER_LAG_CRITICAL_LEDGERS: Joi.number()
+    .integer()
+    .min(1)
+    .default(20)
+    .description("Lag in ledgers that raises a critical alert"),
+  INDEXER_LAG_SUSTAINED_MS: Joi.number()
+    .integer()
+    .min(0)
+    .default(120000)
+    .description("How long a lag level must persist before the alert state changes (hysteresis)"),
+
   // ── Abuse Signal Configuration ──────────────────────────────────────────
   ABUSE_SIGNAL_RETENTION_DAYS: Joi.number()
     .integer()
@@ -608,6 +632,7 @@ export interface EnvConfig {
   CORS_ALLOWED_ORIGINS?: string;
   CORS_VERCEL_PROJECT?: string;
   MAX_USERNAMES_PER_WALLET?: number;
+  KEY_ROTATION_ACTIVATION_DELAY_MS?: number;
   CACHE_MAX_ITEMS: number;
   CACHE_TTL_MS: number;
   FEATURE_FLAGS_CACHE_TTL_MS: number;
@@ -654,6 +679,9 @@ export interface EnvConfig {
   INDEXER_LAG_THRESHOLD_LEDGERS: number;
   INDEXER_LAG_GUARD_ENABLED: boolean;
   INDEXER_LAG_GUARD_OVERRIDE: boolean;
+  INDEXER_LAG_WARN_LEDGERS: number;
+  INDEXER_LAG_CRITICAL_LEDGERS: number;
+  INDEXER_LAG_SUSTAINED_MS: number;
   ABUSE_SIGNAL_RETENTION_DAYS: number;
   ABUSE_SIGNAL_SCORE_THRESHOLD: number;
   ABUSE_SIGNAL_GEO_ENABLED: boolean;

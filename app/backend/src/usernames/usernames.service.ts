@@ -30,11 +30,64 @@ import {
   KeyRotationError,
   KeyRotationErrorCode,
 } from "./errors";
+import type {
+  KeyRotationRecord,
+  KeyRotationStatus,
+} from "./key-rotation.types";
 import { ProfileSettingsDto } from "../dto/username/profile-settings.dto";
 import { MetricsService } from "../metrics/metrics.service";
 
 const CLAIM_TOLERANCE_MS = 5 * 60 * 1000;
 const CLAIM_PREFIX = "QuickEx username claim";
+
+/** Domain separator for key rotation challenges (issue #742). */
+export const KEY_ROTATION_CHALLENGE_PREFIX = "QuickEx username key rotation";
+/** Challenge nonces and expiries are valid for at most this long. */
+export const KEY_ROTATION_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+/** Default delay before an announced rotation can be activated. */
+export const KEY_ROTATION_DEFAULT_ACTIVATION_DELAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Build the challenge both keys must sign. Both signatures cover the same
+ * bytes, so a rotation cannot name an address its holder did not approve.
+ */
+export function buildKeyRotationChallenge(input: {
+  username: string;
+  oldKey: string;
+  newKey: string;
+  nonce: string;
+  expiresAt: string;
+}): string {
+  return [
+    KEY_ROTATION_CHALLENGE_PREFIX,
+    input.username,
+    input.oldKey,
+    input.newKey,
+    input.nonce,
+    input.expiresAt,
+  ].join("\n");
+}
+
+function verifyDetachedSignature(
+  publicKey: string,
+  message: string,
+  signature: string | undefined,
+): boolean {
+  if (!signature) return false;
+  try {
+    return Keypair.fromPublicKey(publicKey).verify(
+      Buffer.from(message, "utf8"),
+      Buffer.from(signature, "base64"),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Shorten a Stellar key for audit logs. Routing keeps the full key. */
+function truncateKeyForLog(key: string): string {
+  return key.length <= 8 ? key : `${key.slice(0, 4)}...${key.slice(-4)}`;
+}
 
 type DiscoveryOperation =
   | "search"
@@ -59,7 +112,6 @@ export interface UsernameRow {
 
 @Injectable()
 export class UsernamesService {
-  private readonly logger = new Logger(UsernamesService.name);
   private readonly logger = new Logger(UsernamesService.name);
 
   constructor(
@@ -247,7 +299,8 @@ export class UsernamesService {
     dto: ProfileSettingsDto,
   ): Promise<
     | { status: "updated"; profile: EditableProfileRecord }
-    | { status: "conflict" | "not_found" }
+    | { status: "conflict"; currentVersion: number }
+    | { status: "not_found" }
   > {
     const normalized = this.normalizeUsername(dto.username);
     const startedAt = Date.now();
@@ -284,39 +337,39 @@ export class UsernamesService {
 
     // Idempotency: identical payload at the same version is a no-op.
     if (
-      currentRecord.profile_version === dto.profileVersion &&
+      currentRecord.profile_version === dto.version &&
       this.isSameProfileSettings(currentRecord, nextSettings)
     ) {
       this.logProfileUpdate("noop", normalized, dto.publicKey, startedAt, {
-        version: dto.profileVersion,
+        version: dto.version,
       });
       return { status: "updated", profile: currentRecord };
     }
 
     // Optimistic concurrency: only apply when the stored version matches.
-    if (currentRecord.profile_version !== dto.profileVersion) {
+    if (currentRecord.profile_version !== dto.version) {
       this.logProfileUpdate("conflict", normalized, dto.publicKey, startedAt, {
-        expectedVersion: dto.profileVersion,
+        expectedVersion: dto.version,
         actualVersion: currentRecord.profile_version,
       });
-      return { status: "conflict" };
+      return { status: "conflict", currentVersion: currentRecord.profile_version };
     }
 
     const result = await this.supabase.updateProfileSettings(
       dto.publicKey,
       normalized,
-      dto.profileVersion,
+      dto.version,
       nextSettings,
     );
 
     if (result.status === "updated") {
       this.logProfileUpdate("updated", normalized, dto.publicKey, startedAt, {
-        version: dto.profileVersion,
-        nextVersion: dto.profileVersion + 1,
+        version: dto.version,
+        nextVersion: dto.version + 1,
       });
     } else {
       this.logProfileUpdate(result.status, normalized, dto.publicKey, startedAt, {
-        expectedVersion: dto.profileVersion,
+        expectedVersion: dto.version,
       });
     }
 
@@ -928,26 +981,46 @@ export class UsernamesService {
   }
 
   /**
-   * Announce a key rotation. The old key remains valid until the grace period
-   * ends (or the rotation is activated/revoked). Replay-protected via nonce.
+   * Announce a key rotation (issue #742).
+   *
+   * Requires two Ed25519 signatures over the same domain-separated challenge,
+   * one from the outgoing key and one from the incoming key. Proving control of
+   * both keys stops a typo or phishing payload from moving a username to an
+   * address its owner cannot use. Nonces are single-use and the challenge
+   * expires within 5 minutes. The backend only verifies signatures and never
+   * holds private keys.
    */
-  async announceKeyRotation(
-    username: string,
-    publicKey: string,
-    newPublicKey: string,
-    nonce: string,
-  ): Promise<KeyRotationStatus> {
-    const normalized = this.normalizeUsername(username);
-    await this.assertOwnership(normalized, publicKey);
+  async announceKeyRotation(input: {
+    username: string;
+    publicKey: string;
+    newPublicKey: string;
+    nonce: string;
+    expiresAt: string;
+    oldSignature?: string;
+    newSignature?: string;
+    correlationId?: string;
+  }): Promise<KeyRotationStatus> {
+    const normalized = this.normalizeUsername(input.username);
+    this.validateFormat(normalized);
+    await this.assertOwnership(normalized, input.publicKey);
 
-    if (!newPublicKey || newPublicKey === publicKey) {
+    if (!input.newPublicKey || input.newPublicKey === input.publicKey) {
       throw new KeyRotationError(
         KeyRotationErrorCode.INVALID_NEW_KEY,
         "New public key must differ from the current key",
         "newPublicKey",
       );
     }
-    if (!nonce) {
+    try {
+      Keypair.fromPublicKey(input.newPublicKey);
+    } catch {
+      throw new KeyRotationError(
+        KeyRotationErrorCode.INVALID_NEW_KEY,
+        "New public key is not a valid Stellar account",
+        "newPublicKey",
+      );
+    }
+    if (!input.nonce) {
       throw new KeyRotationError(
         KeyRotationErrorCode.INVALID_NONCE,
         "A nonce is required to announce a key rotation",
@@ -955,10 +1028,40 @@ export class UsernamesService {
       );
     }
 
-    const existing = await this.supabase.getKeyRotation(normalized);
+    const now = Date.now();
+    const expiresAtMs = Date.parse(input.expiresAt);
+    if (
+      !Number.isFinite(expiresAtMs) ||
+      expiresAtMs <= now ||
+      expiresAtMs - now > KEY_ROTATION_CHALLENGE_TTL_MS
+    ) {
+      throw new KeyRotationError(
+        KeyRotationErrorCode.CHALLENGE_EXPIRED,
+        "Rotation challenge has expired or its expiry is outside the 5-minute window",
+        "expiresAt",
+      );
+    }
 
-    // Replay protection: reject reuse of a previously seen nonce.
-    if (existing && existing.nonce === nonce) {
+    const challenge = buildKeyRotationChallenge({
+      username: normalized,
+      oldKey: input.publicKey,
+      newKey: input.newPublicKey,
+      nonce: input.nonce,
+      expiresAt: input.expiresAt,
+    });
+    const oldSigned = verifyDetachedSignature(input.publicKey, challenge, input.oldSignature);
+    const newSigned = verifyDetachedSignature(input.newPublicKey, challenge, input.newSignature);
+    if (!oldSigned || !newSigned) {
+      this.logKeyRotation("rejected_unauthorized", normalized, input);
+      throw new KeyRotationError(
+        KeyRotationErrorCode.ROTATION_NOT_AUTHORIZED,
+        "Rotation requires valid signatures from both the current and the new key",
+        "signature",
+      );
+    }
+
+    // Single-use nonces: a consumed payload fails the same way every time.
+    if (await this.supabase.hasKeyRotationNonce(normalized, input.nonce)) {
       throw new KeyRotationError(
         KeyRotationErrorCode.NONCE_REPLAYED,
         "This key rotation nonce has already been used",
@@ -966,7 +1069,25 @@ export class UsernamesService {
       );
     }
 
-    if (existing && existing.status === "active") {
+    // The incoming key must not already control a username.
+    const holders = await this.supabase.listUsernamesByPublicKey(input.newPublicKey);
+    if (holders.length > 0) {
+      throw new KeyRotationError(
+        KeyRotationErrorCode.ROTATION_KEY_IN_USE,
+        "The new public key is already associated with a username",
+        "newPublicKey",
+      );
+    }
+
+    const existing = await this.supabase.getKeyRotation(normalized);
+    if (existing?.status === "announced") {
+      throw new KeyRotationError(
+        KeyRotationErrorCode.ROTATION_ALREADY_PENDING,
+        "A key rotation is already pending for this username",
+        "username",
+      );
+    }
+    if (existing?.status === "effective") {
       throw new KeyRotationError(
         KeyRotationErrorCode.ROTATION_ALREADY_ACTIVE,
         "Key rotation is already active for this username",
@@ -974,41 +1095,42 @@ export class UsernamesService {
       );
     }
 
-    const now = new Date();
-    const graceEndsAt = new Date(now.getTime() + KEY_ROTATION_GRACE_MS);
-
+    const announcedAt = new Date(now);
+    const effectiveAt = new Date(now + this.keyRotationActivationDelayMs());
     const record: KeyRotationRecord = {
       username: normalized,
-      publicKey,
-      newPublicKey,
+      publicKey: input.publicKey,
+      newPublicKey: input.newPublicKey,
       status: "announced",
-      announcedAt: now.toISOString(),
-      graceEndsAt: graceEndsAt.toISOString(),
+      announcedAt: announcedAt.toISOString(),
+      effectiveAt: effectiveAt.toISOString(),
+      // The outgoing key stays valid until the rotation takes effect.
+      graceEndsAt: effectiveAt.toISOString(),
       activatedAt: null,
       revokedAt: null,
-      nonce,
+      nonce: input.nonce,
     };
 
     await this.supabase.upsertKeyRotation(record);
     this.cache.invalidateForUsername(normalized);
+    this.logKeyRotation("announced", normalized, input);
 
     return this.toKeyRotationStatus(record);
   }
 
   /**
-   * Activate a previously announced key rotation. The new key becomes the
-   * authoritative key; the old key is no longer accepted.
+   * Activate an announced rotation once the activation delay has elapsed. The
+   * new key becomes authoritative. Activation is idempotent.
    */
   async activateKeyRotation(
     username: string,
     publicKey: string,
-    nonce: string,
   ): Promise<KeyRotationStatus> {
     const normalized = this.normalizeUsername(username);
     await this.assertOwnership(normalized, publicKey);
 
     const existing = await this.supabase.getKeyRotation(normalized);
-    if (!existing || existing.status === "none") {
+    if (!existing) {
       throw new KeyRotationError(
         KeyRotationErrorCode.NOT_ANNOUNCED,
         "No key rotation has been announced for this username",
@@ -1018,63 +1140,75 @@ export class UsernamesService {
     if (existing.status === "revoked") {
       throw new KeyRotationError(
         KeyRotationErrorCode.ROTATION_REVOKED,
-        "Key rotation has been revoked",
+        "Key rotation has been cancelled",
         "username",
       );
     }
-    if (existing.status === "active") {
-      // Idempotent activation.
+    if (existing.status === "effective") {
       return this.toKeyRotationStatus(existing);
     }
-    if (existing.nonce === nonce) {
+    if (Date.now() < Date.parse(existing.effectiveAt)) {
       throw new KeyRotationError(
-        KeyRotationErrorCode.NONCE_REPLAYED,
-        "This key rotation nonce has already been used",
-        "nonce",
+        KeyRotationErrorCode.NOT_EFFECTIVE,
+        "Key rotation cannot be activated before its activation delay has elapsed",
+        "username",
       );
     }
 
     const updated: KeyRotationRecord = {
       ...existing,
-      status: "active",
+      status: "effective",
       activatedAt: new Date().toISOString(),
-      nonce,
     };
 
     await this.supabase.upsertKeyRotation(updated);
     this.cache.invalidateForUsername(normalized);
+    this.logKeyRotation("activated", normalized, { publicKey: existing.publicKey, newPublicKey: existing.newPublicKey });
 
     return this.toKeyRotationStatus(updated);
   }
 
   /**
-   * Revoke an announced or active key rotation, restoring the original key.
+   * Cancel a pending rotation during the cancellation window. Only the outgoing
+   * key may cancel, and only before the activation delay has elapsed.
    */
   async revokeKeyRotation(
     username: string,
     publicKey: string,
-    nonce: string,
   ): Promise<KeyRotationStatus> {
     const normalized = this.normalizeUsername(username);
     await this.assertOwnership(normalized, publicKey);
 
     const existing = await this.supabase.getKeyRotation(normalized);
-    if (!existing || existing.status === "none") {
+    if (!existing) {
       throw new KeyRotationError(
         KeyRotationErrorCode.NOT_ANNOUNCED,
         "No key rotation has been announced for this username",
         "username",
       );
     }
+    if (existing.publicKey !== publicKey) {
+      throw new KeyRotationError(
+        KeyRotationErrorCode.ROTATION_NOT_AUTHORIZED,
+        "Only the current key can cancel a rotation",
+        "publicKey",
+      );
+    }
     if (existing.status === "revoked") {
-      // Idempotent revoke.
       return this.toKeyRotationStatus(existing);
     }
-    if (existing.nonce === nonce) {
+    if (existing.status !== "announced") {
       throw new KeyRotationError(
-        KeyRotationErrorCode.NONCE_REPLAYED,
-        "This key rotation nonce has already been used",
-        "nonce",
+        KeyRotationErrorCode.CANCEL_WINDOW_CLOSED,
+        "Key rotation can no longer be cancelled",
+        "username",
+      );
+    }
+    if (Date.now() >= Date.parse(existing.effectiveAt)) {
+      throw new KeyRotationError(
+        KeyRotationErrorCode.CANCEL_WINDOW_CLOSED,
+        "The cancellation window for this key rotation has closed",
+        "username",
       );
     }
 
@@ -1082,11 +1216,11 @@ export class UsernamesService {
       ...existing,
       status: "revoked",
       revokedAt: new Date().toISOString(),
-      nonce,
     };
 
     await this.supabase.upsertKeyRotation(updated);
     this.cache.invalidateForUsername(normalized);
+    this.logKeyRotation("cancelled", normalized, { publicKey: existing.publicKey, newPublicKey: existing.newPublicKey });
 
     return this.toKeyRotationStatus(updated);
   }
@@ -1116,6 +1250,33 @@ export class UsernamesService {
     return this.toKeyRotationStatus(existing);
   }
 
+  /** Activation delay from config, falling back to the 24-hour default. */
+  private keyRotationActivationDelayMs(): number {
+    const configured = this.config.keyRotationActivationDelayMs;
+    return typeof configured === "number" && configured >= 0
+      ? configured
+      : KEY_ROTATION_DEFAULT_ACTIVATION_DELAY_MS;
+  }
+
+  /**
+   * Audit log for rotation lifecycle events. Keys are truncated; correlation
+   * IDs tie the entry to the originating request.
+   */
+  private logKeyRotation(
+    outcome: string,
+    username: string,
+    keys: { publicKey?: string; newPublicKey?: string; correlationId?: string },
+  ): void {
+    this.logger.log({
+      event: "key_rotation",
+      outcome,
+      username,
+      publicKey: keys.publicKey ? truncateKeyForLog(keys.publicKey) : undefined,
+      newPublicKey: keys.newPublicKey ? truncateKeyForLog(keys.newPublicKey) : undefined,
+      correlationId: keys.correlationId,
+    });
+  }
+
   /**
    * Verify ownership of a username by a wallet public key.
    */
@@ -1136,14 +1297,10 @@ export class UsernamesService {
   }
 
   private toKeyRotationStatus(record: KeyRotationRecord): KeyRotationStatus {
-    const now = Date.now();
-    const graceEndsAtMs = record.graceEndsAt
-      ? Date.parse(record.graceEndsAt)
-      : NaN;
     const oldKeyAccepted =
       record.status === "announced" &&
-      Number.isFinite(graceEndsAtMs) &&
-      now < graceEndsAtMs;
+      record.graceEndsAt !== null &&
+      Date.now() < Date.parse(record.graceEndsAt);
 
     return {
       username: record.username,
