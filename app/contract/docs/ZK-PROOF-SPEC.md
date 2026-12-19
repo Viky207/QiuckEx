@@ -13,6 +13,12 @@ backend uses it to submit X-Ray privacy proofs to the Soroban contract.
 > binding at all times. Do not market it as ZK privacy. Mainnet use is blocked
 > (see [CAPABILITY-MAP.md](../../../docs/CAPABILITY-MAP.md)).
 
+> [!NOTE]
+> Adversarial threats against this scheme (RPC metadata leakage, nullifier
+> linkability, ephemeral-key reuse, `0x01` vs `0x02` downgrade attacks) and the
+> audit exit criteria for removing the `Experimental` tag are documented in the
+> [Privacy & Cryptographic Threat Model](../../../docs/PRIVACY-CRYPTO-THREAT-MODEL.md).
+
 ## Contract interface
 
 ```rust

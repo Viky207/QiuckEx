@@ -6,12 +6,17 @@ import {
   HttpStatus,
   ParseIntPipe,
   DefaultValuePipe,
+  UseGuards,
 } from "@nestjs/common";
 import { ApiTags, ApiOperation, ApiQuery } from "@nestjs/swagger";
 import { AbuseSignalService } from "./abuse-signal.service";
+import { ApiKeyGuard } from "../auth/api-key.guard";
+import { RequireScopes } from "../auth/require-scopes.decorator";
 
 @ApiTags("admin/abuse-signals")
 @Controller("admin/abuse-signals")
+@UseGuards(ApiKeyGuard)
+@RequireScopes("admin")
 export class AbuseSignalController {
   constructor(private readonly abuseSignalService: AbuseSignalService) {}
 

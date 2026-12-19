@@ -1,11 +1,15 @@
-import { Controller, Get, Query, Res, Delete } from '@nestjs/common';
+import { Controller, Get, Query, Res, Delete, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuditService } from './audit.service';
 import { QueryAuditLogsDto } from './audit.model';
 import { Response } from 'express';
+import { ApiKeyGuard } from '../auth/api-key.guard';
+import { RequireScopes } from '../auth/require-scopes.decorator';
 
 @ApiTags('audit')
 @Controller('admin/audit')
+@UseGuards(ApiKeyGuard)
+@RequireScopes('admin')
 export class AuditController {
   constructor(private readonly auditService: AuditService) {}
 
@@ -25,7 +29,6 @@ export class AuditController {
       'actor attribution (API key id or X-Admin-Actor header), client ip, and userAgent.',
   })
   queryLogs(@Query() query: QueryAuditLogsDto) {
-    // In a real app, this route would be protected by an AdminGuard
     return this.auditService.query(query);
   }
 

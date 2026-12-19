@@ -33,6 +33,8 @@ import { FeatureFlagsService } from './feature-flags.service';
 import { FlagAuditEntry } from '../audit/audit.model';
 import { AuditService } from '../audit/audit.service';
 import { NetworkSafetyGuard } from '../common/guards/network-safety.guard';
+import { ApiKeyGuard } from '../auth/api-key.guard';
+import { RequireScopes } from '../auth/require-scopes.decorator';
 
 /** DTO for setting a deploy freeze (hold) on an environment. */
 class SetDeployFreezeDto {
@@ -140,6 +142,8 @@ class UpdateRankingWeightsDto {
     'Required for admin write operations when no X-API-Key header is provided.',
   required: false,
 })
+@UseGuards(ApiKeyGuard)
+@RequireScopes('admin')
 @Controller()
 export class FeatureFlagsController {
   constructor(
@@ -248,97 +252,4 @@ export class FeatureFlagsController {
   })
   @ApiResponse({ status: 200, description: 'Deploy freeze status' })
   async getDeployFreeze(@Param('env') env: string) {
-    return this.featureFlagsService.getDeployFreeze(env);
-  }
-
-  @Post('feature-flags/deploy-freeze/:env')
-  @ApiOperation({
-    summary: 'Place an environment on deploy freeze (hold)',
-    description:
-      'Blocks automatic production promotion for the environment. Validation ' +
-      'workflows continue to run. The actor is resolved from the authenticated ' +
-      'API key ID first, then the `X-Admin-Actor` header; anonymous requests are rejected.',
-  })
-  @ApiResponse({ status: 201, description: 'Deploy freeze set' })
-  @ApiResponse({ status: 403, description: 'Anonymous changes are blocked' })
-  async setDeployFreeze(
-    @Param('env') env: string,
-    @Body() body: SetDeployFreezeDto,
-    @Req() req: Request,
-    @Headers('x-admin-actor') actorHeader?: string,
-  ) {
-    const actor = resolveActor(req, actorHeader);
-    return this.featureFlagsService.setDeployFreeze(env, body.reason, actor);
-  }
-
-  @Delete('feature-flags/deploy-freeze/:env')
-  @ApiOperation({
-    summary: 'Clear a deploy freeze (hold) for an environment',
-    description:
-      'Clears the deployment hold. Only new eligible runs resume promotion; ' +
-      'runs that were blocked while the hold was active are not retroactively promoted.',
-  })
-  @ApiResponse({ status: 200, description: 'Deploy freeze cleared' })
-  @ApiResponse({ status: 403, description: 'Anonymous changes are blocked' })
-  async clearDeployFreeze(
-    @Param('env') env: string,
-    @Req() req: Request,
-    @Headers('x-admin-actor') actorHeader?: string,
-  ) {
-    const actor = resolveActor(req, actorHeader);
-    return this.featureFlagsService.clearDeployFreeze(env, actor);
-  }
-
-  @Post('feature-flags/deploy-freeze/:env/override')
-  @UseGuards(NetworkSafetyGuard)
-  @ApiOperation({
-    summary: 'Authorized override of an active deploy freeze',
-    description:
-      'Allows a single promotion to proceed despite an active deploy freeze. ' +
-      'The override is recorded in the audit log with the actor and reason. ' +
-      'Requires the network-safety/admin guard.',
-  })
-  @ApiResponse({ status: 201, description: 'Override recorded' })
-  @ApiResponse({ status: 403, description: 'Override not authorized' })
-  async overrideDeployFreeze(
-    @Param('env') env: string,
-    @Body() body: DeployFreezeOverrideDto,
-    @Req() req: Request,
-    @Headers('x-admin-actor') actorHeader?: string,
-  ) {
-    const actor = resolveActor(req, actorHeader);
-    return this.featureFlagsService.overrideDeployFreeze(
-      env,
-      body.reason,
-      actor,
-      body.ticket,
-    );
-  }
-
-  @Get('feature-flags/:key/evaluate')
-  @ApiOperation({ summary: 'Evaluate a feature flag for user/environment context' })
-  async evaluateFlag(
-    @Param('key') key: string,
-    @Query() query: FeatureFlagQueryDto,
-  ) {
-    return this.featureFlagsService.evaluateFlag(key, query);
-  }
-
-  @Get('feature-flags/snapshot')
-  @ApiOperation({
-    summary: 'Feature flag snapshot',
-    description:
-      'Returns a read-only snapshot of effective feature flags for clients and admin tooling. ' +
-      'Sensitive/internal flags are excluded. When X-Preview-Scope header is present, ' +
-      'preview override status is included.',
-  })
-  async getSnapshot(
-    @Query() query: FeatureFlagSnapshotQueryDto,
-    @Req() req: Request,
-  ): Promise<FeatureFlagSnapshotResponseDto> {
-    return this.featureFlagsService.getSnapshot(
-      query.environment,
-      req.previewScope,
-    );
-  }
-}
+    return this.feature
