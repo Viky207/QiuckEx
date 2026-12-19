@@ -100,22 +100,58 @@ QuickEx is engineered strictly as a **non-custodial** protocol. The platform nev
 - **Threat**: Backend crashes, Horizon node latency spikes, or Supabase database becomes unavailable.
 - **Mitigation**:
   1. **Direct Submission Fallback**: Clients can submit signed XDR envelopes directly to Stellar public Horizon nodes (`https://horizon.stellar.org`) bypassing the QuickEx backend.
-  2. **Mobile Offline Action Queue**: The mobile client (`services/offline-queue.ts`) queues non-immediate requests locally and safely replays them with idempotency tokens when connectivity resumes.
-  3. **Read Caching & ETags**: Public profile and asset directories return strong `ETag` headers, enabling clients and CDNs to serve cached data when origin servers degrade.
+  2. **Mobile Offline Action Queue**: The mobile client queues signed actions locally and replays them idempotently once connectivity returns.
+  3. **Read-Only Boot**: Missing critical configuration degrades the backend to read-only mode rather than failing open.
 
 ---
 
-## 4. Invariant Traceability Matrix
+## 4. Privacy & Cryptographic Threat Model (Stealth Addresses, Key Rotation, Groth16 X-Ray)
 
-| Invariant | Description | Enforcing Layer | Owning Code |
+This appendix formally models adversarial threats in `app/contract/src/stealth.rs`, `app/contract/src/privacy.rs`, and `app/contract/src/zk_verifier.rs`. It is the required reference for auditors and contributors implementing X-Ray `0x02` Groth16 verification, and must be read before any privacy claim is marketed to users.
+
+### 4.1 Guarantee Tiers: `0x01` Stub vs `0x02` Groth16
+
+| Tier | Commitment Format | Cryptographic Guarantee | Status |
 |---|---|---|---|
-| **INV-01** | Conservation of Value | Contract | `contracts/quickex/src/escrow.rs` |
-| **INV-02** | No Unauthorized Withdrawals | Contract & Client | `contracts/quickex/src/lib.rs` (`fulfill_escrow`, `refund_escrow`) |
-| **INV-03** | No Overpayment | Contract | `contracts/quickex/src/fee.rs` |
-| **INV-04** | No Double-Settlement | Contract & Backend | `src/escrow.rs`, `app/backend/src/transactions` |
-| **INV-05** | Valid State Transitions Only | Contract | `contracts/quickex/src/state.rs` |
-| **INV-06** | Expiry Monotonicity | Contract | `contracts/quickex/src/escrow.rs` (ledger timestamp validation) |
-| **INV-07** | Nonce Uniqueness | Contract | `contracts/quickex/src/escrow_id.rs` |
-| **INV-08** | Authorization Consistency | Contract & Wallet | `Address::require_auth`, `app/frontend/src/lib/stellar` |
-| **INV-09** | Zero-Amount Payment | Contract | `contracts/quickex/src/escrow.rs` validation guard |
-| **INV-10** | Fee Ceiling | Contract | `contracts/quickex/src/fee/fee_policy.rs` |
+| **`0x01` plaintext commitment** | `0x01 \|\| commitment_bytes` | **None.** The commitment payload is stored and emitted in plaintext on-chain. It is a testnet stub for integration testing only and provides **no** hiding, **no** binding beyond the stored bytes, and **no** unlinkability. | **Live (testnet stub)** |
+| **`0x02` Groth16 X-Ray** | `0x02 \|\| proof \|\| public_inputs` | Intended to provide zero-knowledge proof of commitment validity without revealing the preimage, plus nullifier-based double-claim prevention. | **Experimental** |
+
+> **Non-negotiable**: Any documentation, UI copy, or marketing that describes X-Ray privacy must state that `0x01` is a plaintext testnet stub and that `0x02` Groth16 is `Experimental` until the audit exit criteria in §4.4 are met.
+
+### 4.2 Threat Catalog
+
+| ID | Threat Scenario | Affected Surface | Mitigation | Status |
+|---|---|---|---|---|
+| **PRIV-01** | **RPC eavesdropping / metadata leakage on `create_xray_commitment`**: An observer of Soroban RPC traffic or ledger events correlates the caller address, timestamp, and amount with the commitment, deanonymizing the recipient. | `privacy.rs`, `zk_verifier.rs` | Commitments are emitted without plaintext preimages under `0x02`; clients should submit via privacy-preserving RPC or relayers. Under `0x01` the payload is plaintext and **must not** be treated as private. | `0x01`: **Live (leaky by design)** / `0x02`: **Experimental** |
+| **PRIV-02** | **Front-running stealth claims**: A mempool observer sees a claim transaction and submits a competing claim with a higher fee to redirect the stealth payout. | `stealth.rs` | Claims are bound to the one-time stealth address derived from the ephemeral key; only the holder of the corresponding spend key can produce a valid authorization. Claim ordering must not be the sole access control. | **Live** (auth binding) / **Experimental** (full stealth set) |
+| **PRIV-03** | **Timing / amount correlation**: Distinct escrows with identical amounts or adjacent ledger timestamps are linked to the same user. | `privacy.rs` | Amounts and timing are not hidden by the contract; clients should batch or pad where feasible. Documented as a residual leak, not a solved problem. | **Live (residual leak)** |
+| **PRIV-04** | **Nullifier linkability**: Reuse of a nullifier across two claims reveals that both claims belong to the same commitment, or a nullifier is accepted twice enabling double-claim. | `privacy.rs`, `zk_verifier.rs` | Nullifiers are recorded in persistent contract storage on first use and rejected on replay. Nullifier derivation must be domain-separated per commitment. | **Experimental** (`0x02` only) |
+| **PRIV-05** | **Ephemeral-key reuse**: A client reuses an ephemeral public key across multiple stealth outputs, collapsing unlinkability. | `stealth.rs` | Ephemeral keys must be generated fresh per output; the contract cannot enforce client-side randomness, so this is a client obligation documented here and in the ZK proof spec. | **Live (client obligation)** |
+| **PRIV-06** | **Malicious hook reentrancy**: A token or hook invoked during commitment creation or claim re-enters the contract to observe or mutate privacy state mid-transition. | `privacy.rs`, `zk_verifier.rs` | State transitions follow checks-effects-interactions: nullifier and commitment state are written before any external call, and re-entrant entrypoints observe the already-updated state. | **Live** |
+| **PRIV-07** | **`0x01` vs `0x02` downgrade attack**: An adversary or misconfigured client submits a `0x01` plaintext commitment where a `0x02` proof was expected, silently downgrading privacy guarantees. | `zk_verifier.rs` | The commitment version byte is part of the stored record and is checked at verification time; `0x02` verification paths must reject `0x01` payloads and vice versa. Downgrade must fail closed. | **Live (version check)** / **Experimental** (`0x02` path) |
+
+### 4.3 Status Definitions
+
+- **Live**: Implemented and enforced in the current contract code path.
+- **Experimental**: Implemented behind the `0x02` Groth16 path and **not** covered by a completed external cryptographic audit. Must not be marketed as production privacy.
+
+### 4.4 Cryptographic Audit Exit Criteria (Removing the `Experimental` Tag)
+
+The `Experimental` tag on X-Ray `0x02` privacy may be removed only when **all** of the following are satisfied and evidenced in the repository:
+
+1. **Independent audit**: A third-party cryptographic audit of the Groth16 circuit, trusted setup, and `zk_verifier.rs` verification logic is completed with no unresolved high or critical findings.
+2. **Trusted setup provenance**: The circuit's proving and verifying keys are reproducibly generated, and the ceremony transcript or deterministic setup parameters are published and verifiable.
+3. **Soundness and completeness tests**: Property-based and negative tests demonstrate that malformed proofs, replayed nullifiers, and `0x01`/`0x02` version mismatches are rejected.
+4. **Nullifier uniqueness**: On-chain tests prove a nullifier cannot be consumed twice and that nullifier derivation is domain-separated per commitment.
+5. **Downgrade resistance**: Tests prove a `0x02` verification path rejects `0x01` plaintext payloads and that version bytes are authenticated.
+6. **Metadata leakage disclosure**: Residual leaks (PRIV-01, PRIV-03, PRIV-05) are documented in user-facing material, and no marketing claim contradicts §4.1.
+7. **Specification alignment**: `app/contract/docs/ZK-PROOF-SPEC.md` is updated to match the audited circuit and this threat model.
+
+Until every criterion is met, `0x02` remains **Experimental** and `0x01` remains a **plaintext testnet stub**.
+
+---
+
+## 5. Related Documents
+
+- [INVARIANTS.md](./INVARIANTS.md) — Core protocol invariants (`INV-01..INV-10`).
+- [ZK-PROOF-SPEC.md](../app/contract/docs/ZK-PROOF-SPEC.md) — X-Ray `0x01`/`0x02` proof specification.
