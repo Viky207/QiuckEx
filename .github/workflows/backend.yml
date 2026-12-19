@@ -109,3 +109,81 @@ jobs:
           SUPABASE_URL: https://test.supabase.co
           SUPABASE_ANON_KEY: test-key
           DATABASE_URL: postgresql://ci_test:ci_test_password@localhost:5432/quickex_test
+
+  api-contract-check:
+    name: OpenAPI contract check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+
+    steps:
+      - name: Checkout PR and base branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Install dependencies
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Generate PR OpenAPI spec
+        env:
+          OPENAPI_OUTPUT: ${{ runner.temp }}/pr-openapi.json
+        run: pnpm --filter @quickex/backend run openapi:generate
+
+      - name: Note stale checked-in baseline
+        run: |
+          if ! cmp -s docs/openapi.json "$RUNNER_TEMP/pr-openapi.json"; then
+            echo "### OpenAPI baseline" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "> The generated spec differs from \`docs/openapi.json\`. Regenerate and commit it to keep the base branch baseline current." >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Load base branch spec
+        id: base-spec
+        run: |
+          BASE_REF="${{ github.base_ref }}"
+          git fetch origin "$BASE_REF" --depth=1
+          if git cat-file -e "origin/$BASE_REF:docs/openapi.json" 2>/dev/null; then
+            git show "origin/$BASE_REF:docs/openapi.json" > "$RUNNER_TEMP/base-openapi.json"
+            echo "state=present" >> "$GITHUB_OUTPUT"
+          else
+            echo '{"openapi":"3.0.3","info":{"title":"","version":""},"paths":{},"components":{"schemas":{}}}' > "$RUNNER_TEMP/base-openapi.json"
+            echo "state=missing" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check API changelog update
+        id: changelog
+        run: |
+          BASE_REF="${{ github.base_ref }}"
+          if git diff --name-only "origin/$BASE_REF" HEAD -- docs/API-CHANGELOG.md | grep -q .; then
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compare OpenAPI specs
+        env:
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          BASELINE_STATE: ${{ steps.base-spec.outputs.state }}
+          CHANGELOG_UPDATED: ${{ steps.changelog.outputs.updated }}
+        run: |
+          node scripts/compare-openapi.mjs \
+            --base "$RUNNER_TEMP/base-openapi.json" \
+            --head "$RUNNER_TEMP/pr-openapi.json" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            --pr-labels "$PR_LABELS" \
+            --changelog-updated "$CHANGELOG_UPDATED" \
+            --baseline "$BASELINE_STATE"

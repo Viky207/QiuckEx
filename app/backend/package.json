@@ -68,6 +68,7 @@
     "test:int": "jest --config jest.int.config.ts",
     "test:int:coverage": "jest --config jest.int.config.ts --coverage",
     "test:e2e": "jest --config jest.e2e.config.ts",
+    "openapi:generate": "ts-node --transpile-only scripts/generate-openapi.ts",
     "soroban:deploy": "ts-node scripts/soroban-deploy.ts",
     "test:fuzz": "jest --config jest.fuzz.config.ts",
     "test:fuzz:ci": "jest --config jest.fuzz.config.ts --runInBand",
