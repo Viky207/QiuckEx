@@ -1,8 +1,16 @@
 import { BootstrapConfig, FALLBACK_BOOTSTRAP_CONFIG } from '../config/bootstrap.config';
+import { getApiBaseUrl } from '@/lib/env';
 
 export const fetchBootstrapConfig = async (): Promise<BootstrapConfig> => {
-  const baseUrl = process.env.VITE_API_BASE_URL || '';
-  
+  let baseUrl: string;
+  try {
+    baseUrl = getApiBaseUrl();
+  } catch (error) {
+    // Never guess a backend origin: in production that would hit localhost.
+    console.warn('Backend API URL is not configured. Using fallback configuration.', error);
+    return FALLBACK_BOOTSTRAP_CONFIG;
+  }
+
   try {
     const response = await fetch(`${baseUrl}/v1/network/bootstrap`, {
       method: 'GET',

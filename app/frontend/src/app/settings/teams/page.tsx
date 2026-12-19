@@ -2,126 +2,34 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { getQuickexApiBase } from "@/lib/api";
+import {
+  teamsApi,
+  getTeamsRequesterId,
+  TeamsApiError,
+  type AssignableTeamRole,
+  type TeamInfo,
+  type TeamMember,
+  type TeamRole,
+} from "@/hooks/teamsApi";
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
-export type TeamRole = "owner" | "admin" | "member" | "viewer";
-
-interface TeamMember {
+interface InviteLink {
   id: string;
-  user_id: string;
-  email: string;
-  name: string | null;
+  team_id: string;
+  invite_url: string;
   role: TeamRole;
-  joined_at: string;
-  last_active_at: string | null;
-  status: "active" | "pending";
-  joinedAt: string;
-  lastActiveAt: string | null;
+  expires_at: string;
+  created_at: string;
 }
 
-interface Team {
-  id: string;
-  name: string;
-  description?: string;
-  ownerPublicKey: string;
-  members: TeamMember[];
-  createdAt: string;
-}
+const GENERIC_ERROR = "Something went wrong while updating the team. Please try again.";
 
-// ---------------------------------------------------------------------------
-// API helpers
-// ---------------------------------------------------------------------------
-
-async function fetchTeams(publicKey: string): Promise<Team[]> {
-  const res = await fetch(
-    `${getQuickexApiBase()}/teams?ownerPublicKey=${encodeURIComponent(publicKey)}`,
-  );
-  if (!res.ok) throw new Error(`Failed to load teams (${res.status})`);
-  const data = (await res.json()) as { teams: Team[] };
-  return data.teams;
-}
-
-async function createTeam(
-  publicKey: string,
-  name: string,
-): Promise<Team> {
-  const res = await fetch(
-    `${getQuickexApiBase()}/teams?ownerPublicKey=${encodeURIComponent(publicKey)}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }),
-    },
-  );
-  if (!res.ok) throw new Error(`Failed to create team (${res.status})`);
-  return res.json() as Promise<Team>;
-}
-
-async function inviteMember(
-  teamId: string,
-  actorPublicKey: string,
-  email: string,
-  role: Exclude<TeamRole, "owner">,
-): Promise<TeamMember> {
-  const res = await fetch(
-    `${getQuickexApiBase()}/teams/${teamId}/members?actorPublicKey=${encodeURIComponent(actorPublicKey)}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, role }),
-    },
-  );
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error((err as { message?: string }).message ?? `Invite failed (${res.status})`);
-  }
-  return res.json() as Promise<TeamMember>;
-}
-
-async function removeMember(
-  teamId: string,
-  memberId: string,
-  actorPublicKey: string,
-): Promise<void> {
-  const res = await fetch(
-    `${getQuickexApiBase()}/teams/${teamId}/members/${memberId}?actorPublicKey=${encodeURIComponent(actorPublicKey)}`,
-    { method: "DELETE" },
-  );
-  if (!res.ok) throw new Error(`Remove member failed (${res.status})`);
-}
-
-async function updateMemberRole(
-  teamId: string,
-  memberId: string,
-  role: Exclude<TeamRole, "owner">,
-  actorPublicKey: string,
-): Promise<TeamMember> {
-  const res = await fetch(
-    `${getQuickexApiBase()}/teams/${teamId}/members/${memberId}/role?actorPublicKey=${encodeURIComponent(actorPublicKey)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ role }),
-    },
-  );
-  if (!res.ok) throw new Error(`Role update failed (${res.status})`);
-  return res.json() as Promise<TeamMember>;
-}
-
-async function generateInviteLink(
-  teamId: string,
-  actorPublicKey: string,
-): Promise<{ inviteUrl: string; expiresAt: string }> {
-  const res = await fetch(
-    `${getQuickexApiBase()}/teams/${teamId}/invite-link?actorPublicKey=${encodeURIComponent(actorPublicKey)}`,
-    { method: "POST" },
-  );
-  if (!res.ok) throw new Error(`Invite link generation failed (${res.status})`);
-  return res.json() as Promise<{ inviteUrl: string; expiresAt: string }>;
+function errorMessage(err: unknown): string {
+  if (err instanceof TeamsApiError) return err.message;
+  return GENERIC_ERROR;
 }
 
 // ---------------------------------------------------------------------------
@@ -154,40 +62,6 @@ function roleBadgeClass(role: TeamRole): string {
   }
 }
 
-interface TeamInfo {
-  id: string;
-  name: string;
-  owner_id: string;
-  member_count: number;
-  created_at: string;
-}
-
-interface InviteLink {
-  id: string;
-  team_id: string;
-  invite_url: string;
-  role: TeamRole;
-  expires_at: string;
-  created_at: string;
-}
-
-// ---------------------------------------------------------------------------
-// API helpers
-// ---------------------------------------------------------------------------
-
-async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${getQuickexApiBase()}${path}`, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...init?.headers },
-  });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body?.message ?? `Request failed: ${res.status}`);
-  }
-  if (res.status === 204) return undefined as T;
-  return res.json() as Promise<T>;
-}
-
 
 function formatTimeAgo(iso: string | null | undefined): string {
   if (!iso) return "Never";
@@ -214,6 +88,20 @@ const ROLE_COLORS: Record<TeamRole, string> = {
 
 const ROLES_ASSIGNABLE: TeamRole[] = ["admin", "member", "viewer"];
 
+
+const ROLE_COLORS: Record<TeamRole, string> = {
+  owner: "text-indigo-400",
+  admin: "text-purple-400",
+  member: "text-emerald-400",
+  viewer: "text-slate-400",
+};
+
+const ROLES_ASSIGNABLE: AssignableTeamRole[] = ["admin", "member", "viewer"];
+
+function toAssignableRole(role: TeamRole): AssignableTeamRole | null {
+  return role === "owner" ? null : role;
+}
+
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
@@ -223,6 +111,10 @@ export default function TeamSettings() {
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // Requester identity comes from the connected wallet; the backend enforces
+  // RBAC from the same identity (sent as X-User-Id).
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
 
   // Invite modal state
   const [showInvite, setShowInvite] = useState(false);
@@ -243,41 +135,47 @@ export default function TeamSettings() {
   const [newTeamName, setNewTeamName] = useState("");
   const [creatingTeam, setCreatingTeam] = useState(false);
 
-  // Current user — in production this comes from auth context
-  const currentUserId = "current-user-id";
-
+  // Permissions are derived only from the backend membership record for the
+  // connected wallet. Anyone not listed (or not connected) is treated as a viewer.
   const currentMember = members.find((m) => m.user_id === currentUserId);
   const currentRole: TeamRole = currentMember?.role ?? "viewer";
   const isOwner = currentRole === "owner";
   const isAdmin = currentRole === "admin" || isOwner;
+  const isSelf = (member: TeamMember) => member.user_id === currentUserId;
 
   // ---------------------------------------------------------------------------
   // Data loading
   // ---------------------------------------------------------------------------
 
+  const refreshMembers = useCallback(async (teamId: string) => {
+    const list = await teamsApi.listMembers(teamId);
+    setMembers(list);
+  }, []);
+
   const loadTeamData = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setCurrentUserId(getTeamsRequesterId());
     try {
-      // Try to load from a known team id stored in localStorage
       const storedTeamId =
         typeof window !== "undefined"
           ? window.localStorage.getItem("quickex.teamId")
           : null;
 
       if (!storedTeamId) {
-        setLoading(false);
+        setTeam(null);
+        setMembers([]);
         return;
       }
 
       const [teamData, membersData] = await Promise.all([
-        apiFetch<TeamInfo>(`/teams/${storedTeamId}`),
-        apiFetch<TeamMember[]>(`/teams/${storedTeamId}/members`),
+        teamsApi.getTeam(storedTeamId),
+        teamsApi.listMembers(storedTeamId),
       ]);
       setTeam(teamData);
       setMembers(membersData);
     } catch (err) {
-      setError((err as Error).message);
+      setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -288,98 +186,95 @@ export default function TeamSettings() {
   }, [loadTeamData]);
 
   // ---------------------------------------------------------------------------
-  // Actions
+  // Actions (every mutation is persisted by the backend, then the list is
+  // re-read so the UI reflects server state rather than local guesses)
   // ---------------------------------------------------------------------------
 
   const handleCreateTeam = async () => {
     if (!newTeamName.trim()) return;
     setCreatingTeam(true);
+    setError(null);
     try {
-      const created = await apiFetch<TeamInfo>("/teams", {
-        method: "POST",
-        body: JSON.stringify({ name: newTeamName.trim() }),
-      });
-      if (typeof window !== "undefined") {
-        window.localStorage.setItem("quickex.teamId", created.id);
-      }
-      setTeam(created);
-      setMembers([]);
+      const created = await teamsApi.createTeam(newTeamName.trim());
+      window.localStorage.setItem("quickex.teamId", created.id);
       setShowCreateTeam(false);
       setNewTeamName("");
       await loadTeamData();
     } catch (err) {
-      setError((err as Error).message);
+      setError(errorMessage(err));
     } finally {
       setCreatingTeam(false);
     }
   };
 
   const handleInviteMember = async () => {
-    if (!team || !inviteEmail.trim()) return;
+    const role = toAssignableRole(inviteRole);
+    if (!team || !inviteEmail.trim() || !role) return;
     setInviting(true);
     setInviteError(null);
     try {
-      const member = await apiFetch<TeamMember>(`/teams/${team.id}/members`, {
-        method: "POST",
-        body: JSON.stringify({
-          email: inviteEmail.trim(),
-          name: inviteName.trim() || undefined,
-          role: inviteRole,
-        }),
+      await teamsApi.inviteMember(team.id, {
+        email: inviteEmail.trim(),
+        name: inviteName.trim() || undefined,
+        role,
       });
-      setMembers((prev) => [...prev, member]);
+      await refreshMembers(team.id);
       setShowInvite(false);
       setInviteEmail("");
       setInviteName("");
       setInviteRole("member");
     } catch (err) {
-      setInviteError((err as Error).message);
+      setInviteError(errorMessage(err));
     } finally {
       setInviting(false);
     }
   };
 
+  /** Admins may change roles of members who are neither themselves nor admins/owners. */
+  const canChangeRoleOf = (member: TeamMember): boolean => {
+    if (!isAdmin || isSelf(member) || member.role === "owner") return false;
+    if (!isOwner && member.role === "admin") return false;
+    return true;
+  };
+
   const handleRoleChange = async (member: TeamMember, newRole: TeamRole) => {
-    if (!team || !isAdmin) return;
-    if (newRole === "owner") return; // use transfer ownership
+    const role = toAssignableRole(newRole);
+    if (!team || !role || !canChangeRoleOf(member)) return;
+    setError(null);
     try {
-      const updated = await apiFetch<TeamMember>(
-        `/teams/${team.id}/members/${member.id}/role`,
-        {
-          method: "PUT",
-          body: JSON.stringify({ role: newRole }),
-        },
-      );
-      setMembers((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+      await teamsApi.updateMemberRole(team.id, member.id, role);
+      await refreshMembers(team.id);
     } catch (err) {
-      setError((err as Error).message);
+      setError(errorMessage(err));
     }
   };
 
   const handleRemoveMember = async (member: TeamMember) => {
-    if (!team || !isOwner) return;
-    if (!window.confirm(`Remove ${member.email} from the team?`)) return;
+    if (!team || !isOwner || isSelf(member) || member.role === "owner") return;
+    const warning =
+      member.role === "admin"
+        ? `${member.email} is an admin. Removing them revokes their admin access immediately. Remove anyway?`
+        : `Remove ${member.email} from the team? They will lose access immediately.`;
+    if (!window.confirm(warning)) return;
+    setError(null);
     try {
-      await apiFetch(`/teams/${team.id}/members/${member.id}`, {
-        method: "DELETE",
-      });
-      setMembers((prev) => prev.filter((m) => m.id !== member.id));
+      await teamsApi.removeMember(team.id, member.id);
+      await refreshMembers(team.id);
     } catch (err) {
-      setError((err as Error).message);
+      setError(errorMessage(err));
     }
   };
 
   const handleGenerateInviteLink = async () => {
-    if (!team) return;
+    const role = toAssignableRole(inviteLinkRole);
+    if (!team || !role) return;
     setGeneratingLink(true);
+    setError(null);
     try {
-      const link = await apiFetch<InviteLink>(`/teams/${team.id}/invite-link`, {
-        method: "POST",
-        body: JSON.stringify({ role: inviteLinkRole }),
-      });
+      const link = await teamsApi.createInviteLink(team.id, role);
       setInviteLink(link);
     } catch (err) {
-      setError((err as Error).message);
+      setError(errorMessage(err));
     } finally {
       setGeneratingLink(false);
     }
@@ -392,7 +287,7 @@ export default function TeamSettings() {
       setLinkCopied(true);
       setTimeout(() => setLinkCopied(false), 2000);
     } catch {
-      // fallback
+      // Clipboard unavailable; the URL stays visible for manual copy.
     }
   };
 
@@ -573,8 +468,7 @@ export default function TeamSettings() {
                     {members.map((member) => {
                       const isSelf = member.user_id === currentUserId;
                       const isOwnerMember = member.role === "owner";
-                      const canChangeRole =
-                        isAdmin && !isSelf && !isOwnerMember;
+                      const canChangeRole = canChangeRoleOf(member);
                       const canRemove = isOwner && !isSelf && !isOwnerMember;
 
                       return (
