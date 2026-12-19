@@ -6,14 +6,17 @@ import {
   HttpStatus,
   BadRequestException,
   UseGuards,
+  UseInterceptors,
 } from "@nestjs/common";
 import { ApiTags, ApiOperation, ApiResponse, ApiQuery } from "@nestjs/swagger";
 import { PaymentLinkService } from "./payment-link.service";
 import { PaymentLinkStatusDto } from "../dto/link/payment-link-status.dto";
 import { CustomThrottlerGuard } from "../auth/guards/custom-throttler.guard";
+import { DbQueryBudgetInterceptor } from "../supabase/db-query-budget.interceptor";
 
 @ApiTags("payment-links")
 @UseGuards(CustomThrottlerGuard)
+@UseInterceptors(new DbQueryBudgetInterceptor("public_read", "public_read"))
 @Controller("payment-links")
 export class PaymentLinkController {
   constructor(private readonly paymentLinkService: PaymentLinkService) {}

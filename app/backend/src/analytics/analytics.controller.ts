@@ -1,7 +1,8 @@
-import { Controller, Get, Query, Req, Res, Sse, UseGuards } from '@nestjs/common';
+import { Controller, Get, Query, Req, Res, Sse, UseGuards, UseInterceptors } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import { ApiKeyGuard } from '../auth/guards/api-key.guard';
+import { DbQueryBudgetInterceptor } from '../supabase/db-query-budget.interceptor';
 import { AnalyticsService } from './analytics.service';
 import { AnalyticsEventsService } from './analytics-events.service';
 import {
@@ -13,6 +14,7 @@ import {
 
 @ApiTags('analytics')
 @UseGuards(ApiKeyGuard)
+@UseInterceptors(new DbQueryBudgetInterceptor('analytics', 'analytics'))
 @Controller('analytics')
 export class AnalyticsController {
   constructor(

@@ -19,8 +19,17 @@ export interface BulkOperationProgress {
   currentItem: unknown | null;
 }
 
+export interface BulkFailedItem {
+  rowIndex?: number;
+  item: unknown;
+  error: string;
+  code?: string;
+}
+
 export interface BulkOperationResponse extends BulkOperationProgress {
   jobId: string;
   status: string;
-  failedItems: Array<{ item: unknown; error: string }>;
+  failedItems: BulkFailedItem[];
 }
+
+export type BulkOperationStatus = 'queued' | 'running' | 'partial_failed' | 'completed' | 'failed';

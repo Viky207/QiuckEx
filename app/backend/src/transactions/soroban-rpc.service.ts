@@ -10,6 +10,21 @@ import {
   getCurrentCorrelationId,
 } from "../common/context/correlation.context";
 
+/** Per-transaction network limits (protocol maximums); padding never exceeds these. */
+export const SOROBAN_NETWORK_MAX_INSTRUCTIONS = 100_000_000;
+export const SOROBAN_NETWORK_MAX_WRITE_BYTES = 132_096;
+const DEFAULT_RESOURCE_PADDING_PCT = 15;
+/** Hard ceiling on configurable padding, regardless of configuration. */
+const MAX_RESOURCE_PADDING_PCT = 25;
+const DEFAULT_MAX_RESOURCE_FEE_STROOPS = 10_000_000;
+
+export interface RestoreRequirement {
+  /** Fee (stroops) for the restore operation, from simulation.restorePreamble. */
+  minResourceFee: string;
+  /** Base64 SorobanTransactionData footprint that must be restored before retrying. */
+  transactionData: string;
+}
+
 @Injectable()
 export class SorobanRpcService {
   private readonly logger = new Logger(SorobanRpcService.name);
@@ -17,6 +32,8 @@ export class SorobanRpcService {
   private readonly requestTimeoutMs: number;
   private readonly maxRetries: number;
   private activeIndex = 0;
+  private readonly resourcePaddingPct: number;
+  private readonly maxResourceFeeStroops: number;
 
   constructor(
     private readonly configService: ConfigService,
@@ -36,6 +53,21 @@ export class SorobanRpcService {
       1,
       Number(this.configService.get<string>('SOROBAN_RPC_MAX_RETRIES') ?? 3),
     );
+
+    const configuredPadding = Number(
+      this.configService.get<string>('SOROBAN_RESOURCE_PADDING_PCT') ??
+        DEFAULT_RESOURCE_PADDING_PCT,
+    );
+    this.resourcePaddingPct = Number.isFinite(configuredPadding)
+      ? Math.min(Math.max(configuredPadding, 0), MAX_RESOURCE_PADDING_PCT)
+      : DEFAULT_RESOURCE_PADDING_PCT;
+    const configuredMaxFee = Number(
+      this.configService.get<string>('SOROBAN_MAX_RESOURCE_FEE_STROOPS') ??
+        DEFAULT_MAX_RESOURCE_FEE_STROOPS,
+    );
+    this.maxResourceFeeStroops = Number.isFinite(configuredMaxFee) && configuredMaxFee > 0
+      ? configuredMaxFee
+      : DEFAULT_MAX_RESOURCE_FEE_STROOPS;
 
     this.metricsService.setSorobanRpcActiveEndpoint(
       this.rpcUrls[this.activeIndex],
@@ -159,13 +191,81 @@ export class SorobanRpcService {
   async simulateTransaction(
     tx: StellarSdk.Transaction,
   ): Promise<SorobanRpc.Api.SimulateTransactionResponse> {
+    const startedAt = Date.now();
+    let outcome = "success";
     try {
-      return await this.executeWithFailover("simulateTransaction", (server) =>
+      const result = await this.executeWithFailover("simulateTransaction", (server) =>
         server.simulateTransaction(tx),
       );
+      if (SorobanRpc.Api.isSimulationError(result)) {
+        outcome = "error";
+      } else if (SorobanRpc.Api.isSimulationRestore(result)) {
+        outcome = "restore_required";
+        this.metricsService.recordSorobanRestoreRequired("simulateTransaction");
+      }
+      return result;
     } catch (err) {
+      outcome = "failed";
       throwMappedStellarException(err);
+    } finally {
+      this.metricsService.recordSorobanSimulation(
+        "simulateTransaction",
+        outcome,
+        (Date.now() - startedAt) / 1000,
+      );
     }
+  }
+
+  /**
+   * Returns a structured restore block when simulation requires state restoration,
+   * so wallets can prompt the user to restore before deposit/withdraw.
+   */
+  getRestoreRequirement(
+    simulation: SorobanRpc.Api.SimulateTransactionResponse,
+  ): RestoreRequirement | null {
+    if (!SorobanRpc.Api.isSimulationRestore(simulation)) return null;
+    return {
+      minResourceFee: simulation.restorePreamble.minResourceFee,
+      transactionData: simulation.restorePreamble.transactionData.build().toXDR("base64"),
+    };
+  }
+
+  /**
+   * Applies the configured safety headroom to instructions, write bytes and the
+   * resource fee. Values are padded by at most the configured percentage, clamped to
+   * network maximums, and never reduced below the simulated estimate.
+   */
+  applyResourcePadding(
+    simulation: SorobanRpc.Api.SimulateTransactionSuccessResponse,
+  ): SorobanRpc.Api.SimulateTransactionSuccessResponse {
+    if (this.resourcePaddingPct === 0) return simulation;
+
+    const factor = 1 + this.resourcePaddingPct / 100;
+    const data = simulation.transactionData.build();
+    const resources = data.resources;
+
+    const simulatedInstructions = Number(resources.instructions);
+    const simulatedWriteBytes = Number(resources.writeBytes);
+    const simulatedFee = Number(simulation.minResourceFee ?? 0);
+
+    const instructions = Math.max(
+      simulatedInstructions,
+      Math.min(Math.ceil(simulatedInstructions * factor), SOROBAN_NETWORK_MAX_INSTRUCTIONS),
+    );
+    const writeBytes = Math.max(
+      simulatedWriteBytes,
+      Math.min(Math.ceil(simulatedWriteBytes * factor), SOROBAN_NETWORK_MAX_WRITE_BYTES),
+    );
+    const fee = Math.max(
+      simulatedFee,
+      Math.min(Math.ceil(simulatedFee * factor), this.maxResourceFeeStroops),
+    );
+
+    const builder = new StellarSdk.SorobanDataBuilder(data);
+    builder.setResources(instructions, Number(resources.diskReadBytes), writeBytes);
+    builder.setResourceFee(BigInt(fee));
+
+    return { ...simulation, transactionData: builder, minResourceFee: String(fee) };
   }
 
   async getNetworkPassphrase(): Promise<string> {

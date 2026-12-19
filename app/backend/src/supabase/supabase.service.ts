@@ -1,7 +1,12 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { Injectable, Logger, Optional } from "@nestjs/common";
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 
 import { AppConfigService } from "../config";
+import { MetricsService } from "../metrics/metrics.service";
+import {
+  currentDbQueryBudget,
+  SLOW_QUERY_THRESHOLD_MS,
+} from "./db-query-budget";
 import {
   CORRELATION_ID_HEADER,
   getCurrentCorrelationId,
@@ -15,8 +20,12 @@ import {
 import {
   SupabaseError,
   SupabaseNetworkError,
+  SupabaseTimeoutError,
   SupabaseUniqueConstraintError,
 } from "./supabase.errors";
+
+/** In-flight ceiling above which new requests count as pool saturation. */
+const DEFAULT_MAX_CONCURRENT_REQUESTS = 100;
 
 export interface SearchProfileResult {
   id: string;
@@ -98,8 +107,16 @@ function compareIdsAsc(a: { id: string }, b: { id: string }): number {
 export class SupabaseService {
   private readonly logger = new Logger(SupabaseService.name);
   private readonly client: SupabaseClient;
+  private readonly maxConcurrentRequests: number;
+  private inFlightRequests = 0;
 
-  constructor(private readonly configService: AppConfigService) {
+  constructor(
+    private readonly configService: AppConfigService,
+    @Optional() private readonly metrics?: MetricsService,
+  ) {
+    this.maxConcurrentRequests =
+      Number(process.env.SUPABASE_MAX_CONCURRENT_REQUESTS) || DEFAULT_MAX_CONCURRENT_REQUESTS;
+
     // Environment variables are validated at startup via Joi schema,
     // so we can safely access them here without null checks
     const url = this.configService.supabaseUrl;
@@ -118,24 +135,55 @@ export class SupabaseService {
   }
 
   /**
-   * Wrap the global fetch used by the Supabase client so every outbound request
-   * to Supabase carries the current request correlation ID header. Falls back
-   * to the native fetch when the correlation ID is unavailable.
+   * Global fetch used by the Supabase client. Adds the correlation ID header, bounds
+   * each request by the active query budget (aborting cleanly at the ceiling), and
+   * records latency, timeouts, saturation and slow-query warnings.
+   * Slow-query logs carry only module, operation and duration: never the URL or
+   * query parameters, which can contain keys or personal data.
    */
-  private correlatingFetch(
+  private async correlatingFetch(
     input: RequestInfo | URL,
     init?: RequestInit,
   ): Promise<Response> {
-    const correlationId = getCurrentCorrelationId();
-    if (!correlationId) return fetch(input, init);
-
+    const budget = currentDbQueryBudget();
     const headers = new Headers(init?.headers);
-    headers.set(CORRELATION_ID_HEADER, correlationId);
+    const correlationId = getCurrentCorrelationId();
+    if (correlationId) headers.set(CORRELATION_ID_HEADER, correlationId);
 
-    return fetch(input, {
-      ...init,
-      headers,
-    });
+    const budgetSignal = AbortSignal.timeout(budget.timeoutMs);
+    const signal = init?.signal
+      ? AbortSignal.any([init.signal, budgetSignal])
+      : budgetSignal;
+
+    this.inFlightRequests += 1;
+    if (this.inFlightRequests > this.maxConcurrentRequests) {
+      this.metrics?.recordDbSaturation(budget.module);
+    }
+
+    const startedAt = Date.now();
+    try {
+      return await fetch(input, { ...init, headers, signal });
+    } catch (error) {
+      if (budgetSignal.aborted) {
+        this.metrics?.recordDbTimeout(budget.module, budget.operation);
+        throw new SupabaseTimeoutError();
+      }
+      throw error;
+    } finally {
+      this.inFlightRequests -= 1;
+      const durationMs = Date.now() - startedAt;
+      this.metrics?.recordDbQuery(budget.module, budget.operation, durationMs / 1000);
+      if (durationMs >= SLOW_QUERY_THRESHOLD_MS) {
+        this.logger.warn(
+          JSON.stringify({
+            event: "slow_query",
+            module: budget.module,
+            operation: budget.operation,
+            durationMs,
+          }),
+        );
+      }
+    }
   }
 
   /**
@@ -145,8 +193,21 @@ export class SupabaseService {
     return this.client;
   }
 
+  /** Client-side budget aborts and server-side statement_timeout (SQLSTATE 57014). */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private isTimeoutError(error: any): boolean {
+    if (error?.code === "57014") return true;
+    if (error?.name === "TimeoutError" || error?.name === "AbortError") return true;
+    return /timed out|statement timeout|timeouterror|aborterror/i.test(
+      String(error?.message ?? ""),
+    );
+  }
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private handleError(error: any): never {
+    if (error instanceof SupabaseTimeoutError || this.isTimeoutError(error)) {
+      throw new SupabaseTimeoutError();
+    }
     if (error?.code === "23505") {
       throw new SupabaseUniqueConstraintError(
         error.message || "Unique constraint violation",

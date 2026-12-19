@@ -4,6 +4,7 @@ export const SIGNAL_ACTION_TYPES = [
   "payment_submit",
   "marketplace_listing",
   "marketplace_bid",
+  "api_key",
 ] as const;
 export type SignalActionType = (typeof SIGNAL_ACTION_TYPES)[number];
 

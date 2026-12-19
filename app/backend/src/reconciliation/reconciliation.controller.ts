@@ -11,8 +11,10 @@ import {
   Post,
   Query,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
 import { ApiOperation, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { DbQueryBudgetInterceptor } from '../supabase/db-query-budget.interceptor';
 
 import { ReconciliationWorkerService } from './reconciliation-worker.service';
 import { ReconciliationService } from './reconciliation.service';
@@ -32,6 +34,7 @@ import { IndexerLagService } from '../indexer-lag/indexer-lag.service';
  * These should be protected by an API-key guard in production.
  */
 @ApiTags('reconciliation')
+@UseInterceptors(new DbQueryBudgetInterceptor('reconciliation', 'reconciliation'))
 @Controller('reconciliation')
 @UseGuards(ApiKeyGuard)
 @RequireScopes('admin')

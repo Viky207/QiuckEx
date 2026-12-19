@@ -38,7 +38,11 @@ export class ApiKeyGuard implements CanActivate {
       return true;
     }
 
-    const result = await this.apiKeysService.validateKey(rawKey);
+    const clientContext = {
+      ipAddress: request.ip ?? request.socket?.remoteAddress,
+      userAgent: request.headers["user-agent"],
+    };
+    const result = await this.apiKeysService.validateKey(rawKey, clientContext);
 
     if (!result) {
       throw new UnauthorizedException({
@@ -67,6 +71,7 @@ export class ApiKeyGuard implements CanActivate {
     // Check required scopes declared on the handler/controller via @RequireScopes()
     for (const scope of requiredScopes) {
       if (!hasScope(scope)) {
+        this.apiKeysService.recordScopeDenial(record.id, clientContext);
         throw new ForbiddenException({
           error: "INSUFFICIENT_SCOPE",
           message: `API key missing required scope: ${scope}`,
