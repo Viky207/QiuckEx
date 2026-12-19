@@ -10,7 +10,9 @@
     "test": "turbo run test",
     "secret-scan": "bash scripts/secret-scan.sh",
     "secret-scan:verify": "bash scripts/secret-scan.sh --verify",
-    "secret-scan:full": "bash scripts/secret-scan.sh --full"
+    "secret-scan:full": "bash scripts/secret-scan.sh --full",
+    "openapi:generate": "pnpm --filter @quickex/backend run openapi:generate",
+    "openapi:diff": "node scripts/compare-openapi.mjs"
   },
   "devDependencies": {
     "turbo": "^2.3.3",
