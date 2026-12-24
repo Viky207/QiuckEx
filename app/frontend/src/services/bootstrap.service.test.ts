@@ -8,7 +8,7 @@ describe('Bootstrap Service - fetchBootstrapConfig', () => {
   beforeEach(() => {
     global.fetch = vi.fn();
     
-    vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:mock');
+    vi.stubEnv('NEXT_PUBLIC_QUICKEX_API_URL', 'https://api.test.quickex.to');
   });
 
   afterEach(() => {
@@ -32,7 +32,7 @@ describe('Bootstrap Service - fetchBootstrapConfig', () => {
     const config = await fetchBootstrapConfig();
 
     expect(global.fetch).toHaveBeenCalledWith(
-      'http://localhost:mock/v1/network/bootstrap',
+      'https://api.test.quickex.to/v1/network/bootstrap',
       expect.any(Object)
     );
 

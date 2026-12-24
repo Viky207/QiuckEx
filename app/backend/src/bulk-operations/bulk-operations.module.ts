@@ -4,7 +4,7 @@ import { JobQueueModule } from '../job-queue/job-queue.module';
 import { SupabaseModule } from '../supabase/supabase.module';
 import { BulkOperationHandler } from './bulk-operation.handler';
 import { BulkOperationRepository } from './bulk-operation.repository';
-import { BulkOperationsController } from './bulk-operations.controller';
+import { BulkLinksController, BulkOperationsController } from './bulk-operations.controller';
 import { BulkOperationsService } from './bulk-operations.service';
 import { JobRegistry } from '../job-queue/job-registry.service';
 import { JobType } from '../job-queue/types';
@@ -12,7 +12,7 @@ import { BulkOperationCleanup } from './bulk-operation.cleanup';
 
 @Module({
   imports: [SupabaseModule, AuthModule, JobQueueModule],
-  controllers: [BulkOperationsController],
+  controllers: [BulkOperationsController, BulkLinksController],
   providers: [BulkOperationRepository, BulkOperationsService, BulkOperationHandler, BulkOperationCleanup],
   exports: [BulkOperationRepository, BulkOperationsService, BulkOperationHandler],
 })

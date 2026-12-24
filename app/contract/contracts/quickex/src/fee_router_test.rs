@@ -562,3 +562,37 @@ fn test_route_payout_price_aware_multiple_assets_different_prices() {
         200_000 + 200_000 - 55_000
     );
 }
+
+#[test]
+fn test_fee_router_collector_rotation_cooldown_returns_dedicated_error() {
+    let (env, client, admin) = setup();
+    let collector_v1 = Address::generate(&env);
+    let collector_v2 = Address::generate(&env);
+    let collector_v3 = Address::generate(&env);
+
+    // First rotation succeeds.
+    let idx1 = client.rotate_fee_collector(&admin, &collector_v1);
+    assert_eq!(idx1, 1);
+
+    // Immediate second rotation within 24h cooldown fails with RotationCooldownActive (not InvalidAmount).
+    let res = client.try_rotate_fee_collector(&admin, &collector_v2);
+    match res {
+        Err(Ok(err)) => assert_eq!(err, QuickexError::RotationCooldownActive),
+        other => panic!("expected RotationCooldownActive, got {:?}", other),
+    }
+
+    // Advance ledger past the 24-hour cooldown window.
+    env.ledger().with_mut(|li| {
+        li.timestamp = li
+            .timestamp
+            .saturating_add(crate::storage::FEE_COLLECTOR_ROTATION_COOLDOWN_SECS);
+    });
+
+    // Rotation now succeeds.
+    let idx2 = client.rotate_fee_collector(&admin, &collector_v3);
+    assert_eq!(idx2, 2);
+    assert_eq!(
+        client.get_active_fee_collector(),
+        Some(collector_v3)
+    );
+}

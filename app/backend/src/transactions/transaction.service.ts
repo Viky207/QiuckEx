@@ -203,20 +203,22 @@ export class TransactionsService {
           "Some contract state entries have expired and must be restored before this transaction can proceed. Please run a restore operation first.",
         details: {
           restorePreamble: simulationResult.restorePreamble,
+          restoreRequired: this.sorobanRpcService.getRestoreRequirement(simulationResult),
         },
       } as ComposeTransactionError;
       this.rememberResponse(idempotencyKey, payloadFingerprint, restoreResponse);
       return restoreResponse;
     }
 
-    // 9. Assemble transaction with simulation results (sets soroban data & resource fee)
+    // 9. Apply bounded resource headroom, then assemble with the padded results
+    const paddedSimulation = this.sorobanRpcService.applyResourcePadding(simulationResult);
     const assembledTx = SorobanRpc.assembleTransaction(
       tx,
-      simulationResult,
+      paddedSimulation,
     ).build();
 
     // 10. Extract resource estimates  ← REPLACE FROM HERE
-    const sorobanData = simulationResult.transactionData.build();
+    const sorobanData = paddedSimulation.transactionData.build();
     // In @stellar/stellar-sdk v17 the assembled SorobanTransactionData is a
     // plain XDR struct: `resources`, `instructions`, `footprint`, `readOnly`
     // and `writeBytes` are *properties*, not accessor methods. Calling them
@@ -237,7 +239,7 @@ export class TransactionsService {
     };
 
     // 11. Fee breakdown
-    const minResourceFee = simulationResult.minResourceFee ?? "0";
+    const minResourceFee = paddedSimulation.minResourceFee ?? "0";
     const totalFeeStroops = BASE_FEE + Number(minResourceFee);
 
     const feeEstimate: FeeEstimate = {

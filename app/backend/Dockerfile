@@ -1,35 +1,46 @@
-# ── Build stage ──────────────────────────────────────────────────────────────
-FROM node:20-alpine AS builder
-WORKDIR /app
+# syntax=docker/dockerfile:1.7
+# Hardened multi-stage production Dockerfile for QuickEx Backend (Issue #811)
+# Build context: repository root (`.`)
 
-RUN npm install -g pnpm@9
+# ── Stage 1: Dependencies & Build ────────────────────────────────────────────
+FROM node:20-slim AS builder
 
-COPY package.json pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile
+ENV PNPM_HOME="/pnpm"
+ENV PATH="$PNPM_HOME:$PATH"
 
-COPY . .
-RUN pnpm run build
+RUN corepack enable && corepack prepare pnpm@10.33.0 --activate
 
-# ── Production stage ──────────────────────────────────────────────────────────
-FROM node:20-alpine AS runner
-WORKDIR /app
+WORKDIR /workspace
+
+# Copy workspace manifests first for deterministic layer caching
+COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
+COPY app/backend/package.json ./app/backend/package.json
+
+RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
+    pnpm install --frozen-lockfile --filter ./app/backend...
+
+COPY app/backend ./app/backend
+
+RUN pnpm --filter ./app/backend run build \
+    && pnpm --filter ./app/backend --prod deploy /prod/backend
+
+# ── Stage 2: Hardened Distroless Runtime ─────────────────────────────────────
+FROM gcr.io/distroless/nodejs20-debian12:nonroot AS runtime
 
 ENV NODE_ENV=production
+ENV PORT=4000
+ENV TMPDIR=/tmp
 
-RUN npm install -g pnpm@9
+WORKDIR /app
 
-COPY package.json pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile --prod
+COPY --from=builder --chown=65532:65532 /prod/backend /app
 
-COPY --from=builder /app/dist ./dist
-
-RUN addgroup -S nodejs && adduser -S nestjs -G nodejs \
-    && chown -R nestjs:nodejs /app
-
-USER nestjs
+# Strictly non-root UID/GID (distroless nonroot = 65532)
+USER 65532:65532
 
 EXPOSE 4000
 
-HEALTHCHECK CMD wget -qO- http://localhost:4000/health || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD ["/nodejs/bin/node", "-e", "fetch('http://127.0.0.1:4000/health/live').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
 
-CMD ["node", "dist/main"]
+CMD ["dist/main.js"]

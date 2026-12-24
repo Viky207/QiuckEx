@@ -21,6 +21,7 @@ import { checkAssetListingPolicy, checkAssetOnboardingGuide } from "./lib/assets
 import { checkRetentionSchedule } from "./lib/retention.mjs";
 import { buildBaseline, validateI18n } from "./lib/i18n.mjs";
 import { checkBranchProtection } from "./lib/branch-protection.mjs";
+import { checkErrorCodesParity } from "./lib/error-codes.mjs";
 import { PATHS, REPO_ROOT, missingSections, readText } from "./lib/shared.mjs";
 
 export const GOVERNANCE_DOC_SECTIONS = [
@@ -57,6 +58,9 @@ export function runCheck(root = REPO_ROOT, { only = "all" } = {}) {
   }
   if (only === "all" || only === "branch-protection") {
     checks["branch-protection"] = checkBranchProtection(root);
+  }
+  if (only === "all" || only === "error-codes") {
+    checks["error-codes"] = checkErrorCodesParity(root);
   }
   if (only === "all" || only === "docs") {
     const errors = [];
@@ -113,7 +117,7 @@ function parseArgs(argv) {
   return options;
 }
 
-const VALID_TARGETS = ["all", "adr", "assets", "retention", "a11y", "branch-protection", "docs"];
+const VALID_TARGETS = ["all", "adr", "assets", "retention", "a11y", "branch-protection", "error-codes", "docs"];
 
 function main() {
   const options = parseArgs(process.argv.slice(2));
