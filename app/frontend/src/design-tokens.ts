@@ -1,10 +1,16 @@
 /**
- * Design tokens — single TypeScript entry point for colours, typography and
- * spacing. Values are read from packages/design-tokens/tokens.json, the same
- * source tailwind.config.ts consumes, so tokens and Tailwind classes can never
- * drift apart.
+ * Design tokens — single TypeScript entry point for colours, typography,
+ * spacing, semantic payment statuses, and network badges. Values are sourced
+ * from @quickex/design-tokens so web, Tailwind, and mobile stay in lockstep.
  */
-import tokens from "../../../packages/design-tokens/tokens.json";
+import {
+  tokens,
+  paymentStatusTokens,
+  networkBadgeTokens,
+  themes,
+  getPaymentStatusColors,
+  getNetworkBadgeColors,
+} from "@quickex/design-tokens";
 
 export const colors = {
   primary: tokens.color.brand.primary,
@@ -23,24 +29,26 @@ export const spacing = tokens.spacing;
 export const borderRadius = tokens.borderRadius;
 
 /**
- * Visual treatment for unverified assets (#593).
- *
- * The badge must remain distinguishable without relying on colour alone, so
- * these tokens are paired with a text label and icon in the component. The
- * foreground/background pair is chosen to meet WCAG AA contrast for normal
- * text, and the border keeps the badge visible against both light and dark
- * surfaces.
+ * Visual treatment for unverified assets (#593 / #804).
  */
 export const unverifiedAsset = {
   badge: {
-    background: tokens.color.unverifiedAsset?.badge?.background ?? "#FFF4E5",
-    foreground: tokens.color.unverifiedAsset?.badge?.foreground ?? "#7A3E00",
-    border: tokens.color.unverifiedAsset?.badge?.border ?? "#B25E00",
+    background: paymentStatusTokens.unverifiedAsset.light.background,
+    foreground: paymentStatusTokens.unverifiedAsset.light.foreground,
+    border: paymentStatusTokens.unverifiedAsset.light.border,
   },
   icon: {
-    color: tokens.color.unverifiedAsset?.icon?.color ?? "#7A3E00",
+    color: paymentStatusTokens.unverifiedAsset.light.icon,
   },
 } as const;
+
+export {
+  paymentStatusTokens,
+  networkBadgeTokens,
+  themes,
+  getPaymentStatusColors,
+  getNetworkBadgeColors,
+};
 
 export const designTokens = {
   colors,
@@ -48,6 +56,10 @@ export const designTokens = {
   spacing,
   borderRadius,
   unverifiedAsset,
+  paymentStatus: paymentStatusTokens,
+  network: networkBadgeTokens,
+  themes,
 } as const;
+
 export type DesignTokens = typeof designTokens;
 export default designTokens;

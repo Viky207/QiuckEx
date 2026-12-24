@@ -8,6 +8,11 @@ const KNOWN_ERROR_PATTERNS: Array<{
   message: string;
 }> = [
   {
+    pattern: /Error\(Contract,\s*#?326\)|RotationCooldownActive/i,
+    message:
+      "Fee collector rotation is currently in its 24-hour governance cooldown period. Please retry after the cooldown expires.",
+  },
+  {
     pattern: /HostError.*Error.*WasmVm.*InvalidAction/i,
     message:
       "The smart contract encountered an invalid operation. The transaction parameters may be incorrect.",

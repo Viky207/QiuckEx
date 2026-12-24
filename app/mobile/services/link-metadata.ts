@@ -1,11 +1,13 @@
-import Constants from 'expo-constants';
-import { getApiBaseUrl } from '../src/config/mobile-api-base-url';
+import { API_URL } from '../src/config/build';
 
 /**
  * Base URL for the QuickEx backend.
- * Set EXPO_PUBLIC_API_URL in your .env file.
- * Falls back to localhost for local development.
+ *
+ * Resolved from the shared {@link API_URL} constant in `src/config/build`,
+ * which is set at build time from app.config.ts and falls back to
+ * `EXPO_PUBLIC_API_URL` or `http://localhost:4000` for local dev.
  */
+const API_BASE_URL = API_URL;
 
 export interface PathPreviewRow {
   sourceAmount: string;
@@ -64,7 +66,7 @@ export async function fetchLinkMetadata(
     Object.assign(requestBody, { acceptedAssets });
   }
 
-  const url = `${getApiBaseUrl()}/links/metadata`;
+  const url = `${API_BASE_URL}/links/metadata`;
 
   let response: Response;
   try {

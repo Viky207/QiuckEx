@@ -19,11 +19,12 @@
 extern crate std;
 
 use crate::{
-    escrow_id,
+    escrow_id, oracle,
     storage::{
         compact_escrow_storage_footprint_bytes, legacy_escrow_storage_footprint_bytes, put_escrow,
         DataKey, PRIVACY_ENABLED_KEY,
     },
+    types::OracleFeeConfig,
     EscrowEntry, EscrowStatus, QuickexContract, QuickexContractClient,
 };
 use soroban_sdk::{
@@ -836,61 +837,143 @@ fn bench_arbiter_escrow_storage_footprint() {
     print_storage_delta("arbiter_escrow_storage", legacy_bytes, compact_bytes);
 }
 
-/// Benchmark: initialize_multisig
-/// Measures the one-time signer and threshold configuration write path.
+/// Benchmark: fetch_aggregated_price at MAX_ORACLE_SOURCES cap.
+///
+/// Documents the CPU instruction and memory cost of multi-source oracle median
+/// aggregation when the registry is filled to its maximum capacity
+/// ([`crate::oracle::MAX_ORACLE_SOURCES`]).
 #[test]
-fn bench_initialize_multisig() {
-    let (env, client) = setup();
-    let first = Address::generate(&env);
-    let second = Address::generate(&env);
-    let signers = soroban_sdk::vec![&env, first, second];
-
-    env.cost_estimate().budget().reset_default();
-    client.initialize_multisig(&signers, &2u32);
-    print_budget(&env, "initialize_multisig");
-}
-
-/// Benchmark: approve_admin_action
-/// Measures one signer recording approval for a multisig admin round.
-#[test]
-fn bench_approve_admin_action() {
-    let (env, client) = setup();
-    let first = Address::generate(&env);
-    let second = Address::generate(&env);
-    let signers = soroban_sdk::vec![&env, first.clone(), second];
-    client.initialize_multisig(&signers, &2u32);
-
-    env.cost_estimate().budget().reset_default();
-    client.approve_admin_action(&first);
-    print_budget(&env, "approve_admin_action");
-}
-
-/// Benchmark: quorum-authorized admin mutation.
-/// Includes the approval gate and the protected platform-wallet update.
-#[test]
-fn bench_multisig_admin_action() {
-    let (env, client) = setup();
-    let first = Address::generate(&env);
-    let second = Address::generate(&env);
-    let signers = soroban_sdk::vec![&env, first.clone(), second.clone()];
-    client.initialize_multisig(&signers, &2u32);
-    client.approve_admin_action(&first);
-    client.approve_admin_action(&second);
-    let wallet = Address::generate(&env);
-
-    env.cost_estimate().budget().reset_default();
-    client.set_platform_wallet(&first, &wallet);
-    print_budget(&env, "multisig_admin_action");
-}
-
-/// Benchmark: Admin role inheritance for an Operator-gated operation.
-#[test]
-fn bench_admin_operator_role_hierarchy() {
+fn bench_fetch_aggregated_price_at_max_sources() {
     let (env, client) = setup();
     let admin = Address::generate(&env);
     client.initialize(&admin);
 
+    let oracle_addr = Address::generate(&env);
+    client.set_oracle_fee_config(
+        &admin,
+        &OracleFeeConfig {
+            oracle: oracle_addr,
+            usd_fee_micros: 500_000,
+            stale_threshold_secs: 300,
+        },
+    );
+
+    // Register up to the cap (MAX_ORACLE_SOURCES = 10) with varying prices
+    for i in 0..oracle::MAX_ORACLE_SOURCES {
+        let source = Address::generate(&env);
+        client.register_oracle_source(&admin, &source);
+        let price = 10_000_000i128 + ((i as i128) * 10_000);
+        client.record_oracle_source_price(&source, &price);
+    }
+
+    // Reset budget immediately before the hot path call to exclude setup
     env.cost_estimate().budget().reset_default();
-    client.set_paused(&admin, &true, &1u32);
-    print_budget(&env, "admin_operator_role_hierarchy");
+    let result = client.get_aggregated_oracle_price();
+    assert!(result.0 > 0);
+
+    let cpu = env.cost_estimate().budget().cpu_instruction_cost();
+    let mem = env.cost_estimate().budget().memory_bytes_cost();
+    print_budget(&env, "fetch_aggregated_price_max_cap");
+
+    // Ensure CPU instruction cost is bounded and well within budget
+    assert!(
+        cpu < 1_000_000,
+        "fetch_aggregated_price exceeded CPU budget: cpu={cpu}"
+    );
+    assert!(
+        mem < 200_000,
+        "fetch_aggregated_price exceeded memory budget: mem={mem}"
+    );
+}
+
+#[test]
+fn bench_zk_verify_proof_groth16_v2() {
+    use crate::zk_verifier::{ZkVerifyingKey, PROOF_VERSION_GROTH16_BLS12_381};
+    use soroban_sdk::crypto::bls12_381::{Fr, G1Affine};
+
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    client.initialize(&admin);
+
+    let g1_gen_bytes: [u8; 96] = [
+        0x17, 0xf1, 0xd3, 0xa7, 0x31, 0x97, 0xd7, 0x94, 0x26, 0x95, 0x63, 0x8c, 0x4f, 0xa9, 0xac,
+        0x0f, 0xc3, 0x68, 0x8c, 0x4f, 0x97, 0x74, 0xb9, 0x05, 0xa1, 0x4e, 0x3a, 0x3f, 0x17, 0x1b,
+        0xac, 0x58, 0x6c, 0x55, 0xe8, 0x3f, 0xf9, 0x7a, 0x1a, 0xef, 0xfb, 0x3a, 0xf0, 0x0a, 0xdb,
+        0x22, 0xc6, 0xbb, 0x08, 0xb3, 0xf4, 0x81, 0xe3, 0xaa, 0xa0, 0xf1, 0xa0, 0x9e, 0x30, 0xed,
+        0x74, 0x1d, 0x8a, 0xe4, 0xfc, 0xf5, 0xe0, 0x95, 0xd5, 0xd0, 0x0a, 0xf6, 0x00, 0xdb, 0x18,
+        0xcb, 0x2c, 0x04, 0xb3, 0xed, 0xd0, 0x3c, 0xc7, 0x44, 0xa2, 0x88, 0x8a, 0xe4, 0x0c, 0xaa,
+        0x23, 0x29, 0x46, 0xc5, 0xe7, 0xe1,
+    ];
+    let g2_gen_bytes: [u8; 192] = [
+        0x13, 0xe0, 0x2b, 0x60, 0x52, 0x71, 0x9f, 0x60, 0x7d, 0xac, 0xd3, 0xa0, 0x88, 0x27, 0x4f,
+        0x65, 0x59, 0x6b, 0xd0, 0xd0, 0x99, 0x20, 0xb6, 0x1a, 0xb5, 0xda, 0x61, 0xbb, 0xdc, 0x7f,
+        0x50, 0x49, 0x33, 0x4c, 0xf1, 0x12, 0x13, 0x94, 0x5d, 0x57, 0xe5, 0xac, 0x7d, 0x05, 0x5d,
+        0x04, 0x2b, 0x7e, 0x02, 0x4a, 0xa2, 0xb2, 0xf0, 0x8f, 0x0a, 0x91, 0x26, 0x08, 0x05, 0x27,
+        0x2d, 0xc5, 0x10, 0x51, 0xc6, 0xe4, 0x7a, 0xd4, 0xfa, 0x40, 0x3b, 0x02, 0xb4, 0x51, 0x0b,
+        0x64, 0x7a, 0xe3, 0xd1, 0x77, 0x0b, 0xac, 0x03, 0x26, 0xa8, 0x05, 0xbb, 0xef, 0xd4, 0x80,
+        0x56, 0xc8, 0xc1, 0x21, 0xbd, 0xb8, 0x06, 0x06, 0xc4, 0xa0, 0x2e, 0xa7, 0x34, 0xcc, 0x32,
+        0xac, 0xd2, 0xb0, 0x2b, 0xc2, 0x8b, 0x99, 0xcb, 0x3e, 0x28, 0x7e, 0x85, 0xa7, 0x63, 0xaf,
+        0x26, 0x74, 0x92, 0xab, 0x57, 0x2e, 0x99, 0xab, 0x3f, 0x37, 0x0d, 0x27, 0x5c, 0xec, 0x1d,
+        0xa1, 0xaa, 0xa9, 0x07, 0x5f, 0xf0, 0x5f, 0x79, 0xbe, 0x0c, 0xe5, 0xd5, 0x27, 0x72, 0x7d,
+        0x6e, 0x11, 0x8c, 0xc9, 0xcd, 0xc6, 0xda, 0x2e, 0x35, 0x1a, 0xad, 0xfd, 0x9b, 0xaa, 0x8c,
+        0xbd, 0xd3, 0xa7, 0x6d, 0x42, 0x9a, 0x69, 0x51, 0x60, 0xd1, 0x2c, 0x92, 0x3a, 0xc9, 0xcc,
+        0x3b, 0xac, 0xa2, 0x89, 0xe1, 0x93, 0x54, 0x86, 0x08, 0xb8, 0x28, 0x01,
+    ];
+
+    let g1_b = BytesN::from_array(&env, &g1_gen_bytes);
+    let g2_b = BytesN::from_array(&env, &g2_gen_bytes);
+    let mut ic = Vec::new(&env);
+    ic.push_back(g1_b.clone());
+    ic.push_back(g1_b.clone());
+    ic.push_back(g1_b.clone());
+
+    client.set_zk_verifying_key(
+        &admin,
+        &ZkVerifyingKey {
+            alpha_g1: g1_b.clone(),
+            beta_g2: g2_b.clone(),
+            gamma_g2: g2_b.clone(),
+            delta_g2: g2_b.clone(),
+            ic,
+        },
+    );
+
+    let mut commit_arr = [0u8; 32];
+    commit_arr[31] = 1;
+    let commitment = BytesN::from_array(&env, &commit_arr);
+
+    let mut nullifier_arr = [0u8; 32];
+    nullifier_arr[31] = 2;
+
+    let mut six_arr = [0u8; 32];
+    six_arr[31] = 6;
+    let a_pt = env.crypto().bls12_381().g1_mul(
+        &G1Affine::from_bytes(g1_b.clone()),
+        &Fr::from_bytes(BytesN::from_array(&env, &six_arr)),
+    );
+
+    let mut proof = Bytes::new(&env);
+    proof.push_back(PROOF_VERSION_GROTH16_BLS12_381);
+    proof.append(&Bytes::from(a_pt.to_bytes()));
+    proof.append(&Bytes::from(g2_b));
+    proof.append(&Bytes::from(g1_b));
+    proof.append(&Bytes::from_array(&env, &commit_arr));
+    proof.append(&Bytes::from_array(&env, &nullifier_arr));
+
+    env.cost_estimate().budget().reset_default();
+    assert!(client.verify_proof(&commitment, &proof));
+
+    let cpu = env.cost_estimate().budget().cpu_instruction_cost();
+    let mem = env.cost_estimate().budget().memory_bytes_cost();
+    print_budget(&env, "zk_verify_proof_groth16_v2");
+
+    // Soroban per-tx ceilings: 100M CPU instructions, 40MB memory.
+    assert!(
+        cpu <= 100_000_000,
+        "zk_verify_proof_groth16_v2 exceeded Soroban CPU ceiling: cpu={cpu}"
+    );
+    assert!(
+        mem <= 40_000_000,
+        "zk_verify_proof_groth16_v2 exceeded Soroban memory ceiling: mem={mem}"
+    );
 }

@@ -37,8 +37,8 @@ added behind the same entry point without changing the contract ABI.
 | Version | Scheme | Status |
 |---|---|---|
 | `0x00` | — | Invalid (always `false`) |
-| `0x01` | SHA-256 hash-commitment opening | **Implemented** (testnet MVP) |
-| `0x02` | Groth16 over BLS12-381 | Reserved, returns `false` |
+| `0x01` | SHA-256 hash-commitment opening | **Implemented** (testnet-only; disabled on mainnet) |
+| `0x02` | Groth16 over BLS12-381 | **Implemented** (Soroban `bls12_381` host primitives) |
 | `0x03`–`0xFF` | — | Reserved, returns `false` |
 
 ## Version `0x01` — SHA-256 hash-commitment opening
@@ -129,16 +129,45 @@ export function makeXrayProof(amount: bigint) {
 | Range proof | Only `amount >= 0` is checked |
 | Replay protection | None at the verifier; callers that act on a proof must track spent commitments |
 
-## Upgrade path (version `0x02`)
+## Version `0x02` — Groth16 over BLS12-381
 
-The intended production scheme is Groth16 over BLS12-381 using the Soroban
-`env.crypto().bls12_381()` host functions (pairing check). Planned envelope:
+Version `0x02` implements zero-knowledge Groth16 verification using Soroban's
+native `env.crypto().bls12_381()` host primitives (`g1_add`, `g1_mul`,
+`pairing_check`). See [ADR 0008](../../../docs/adr/0008-groth16-bls12-381-zk-verifier.md).
+
+### Proof layout (449 bytes)
 
 ```text
-0x02 || A (G1, 96 B) || B (G2, 192 B) || C (G1, 96 B) || public inputs …
+offset  0       1         97         289        385              417            449
+        +-------+---------+----------+----------+----------------+--------------+
+        | 0x02  | A (96B) | B (192B) | C (96B)  | commitment(32) | nullifier(32)|
+        +-------+---------+----------+----------+----------------+--------------+
 ```
 
-with the verifying key stored under an admin/governance-controlled key and the
-X-Ray commitment exposed as a public input. Adding it requires a new match arm
-in `zk_verifier::verify_proof` only; the `verify_proof(BytesN<32>, Bytes)` ABI
-stays the same.
+| Field | Size | Encoding |
+|---|---|---|
+| version | 1 byte | `0x02` |
+| `A` | 96 bytes | Uncompressed BLS12-381 G1 affine point (`x \|\| y`, big-endian) |
+| `B` | 192 bytes | Uncompressed BLS12-381 G2 affine point (`x_c1 \|\| x_c0 \|\| y_c1 \|\| y_c0`, big-endian) |
+| `C` | 96 bytes | Uncompressed BLS12-381 G1 affine point (`x \|\| y`, big-endian) |
+| `commitment` | 32 bytes | Public input 1, canonical `Fr` scalar; must equal `commitment` argument |
+| `nullifier` | 32 bytes | Public input 2, canonical `Fr` scalar |
+
+### Verifying key storage
+
+Registered via admin/governance-gated `set_zk_verifying_key(caller, vk)` and
+stored in contract instance storage under `DataKey::ZkVerifyingKey`:
+
+- `alpha_g1: BytesN<96>` (G1)
+- `beta_g2: BytesN<192>` (G2)
+- `gamma_g2: BytesN<192>` (G2)
+- `delta_g2: BytesN<192>` (G2)
+- `ic: Vec<BytesN<96>>` (exactly 3 G1 points: `ic[0]`, `ic[1]`, `ic[2]`)
+
+### Verification equation
+
+1. Check `proof.len() == 449` and `vk` is present with `vk.ic.len() == 3`.
+2. Check `proof[385..417] == commitment`.
+3. Validate uncompressed G1/G2 encodings (flags, non-zero proof points, field bounds `< p`) and scalar bounds (`< r`).
+4. Compute `vk_x = ic[0] + Fr(commitment) * ic[1] + Fr(nullifier) * ic[2]`.
+5. Return `pairing_check([(-A, B), (alpha, beta), (vk_x, gamma), (C, delta)])`.

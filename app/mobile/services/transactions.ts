@@ -1,12 +1,14 @@
-import Constants from 'expo-constants';
+import { API_URL } from '../src/config/build';
 import type { TransactionResponse } from '../types/transaction';
-import { getApiBaseUrl } from '../src/config/mobile-api-base-url';
 
 /**
  * Base URL for the QuickEx backend.
- * Set EXPO_PUBLIC_API_URL in your .env file.
- * Falls back to localhost for local development.
+ *
+ * Resolved from the shared {@link API_URL} constant in `src/config/build`,
+ * which is set at build time from app.config.ts and falls back to
+ * `EXPO_PUBLIC_API_URL` or `http://localhost:4000` for local dev.
  */
+const API_BASE_URL = API_URL;
 
 export interface FetchTransactionsOptions {
     limit?: number;
@@ -28,7 +30,7 @@ export async function fetchTransactions(
     if (cursor) params.set('cursor', cursor);
     if (asset) params.set('asset', asset);
 
-    const url = `${getApiBaseUrl()}/transactions?${params.toString()}`;
+    const url = `${API_BASE_URL}/transactions?${params.toString()}`;
 
     let response: Response;
     try {

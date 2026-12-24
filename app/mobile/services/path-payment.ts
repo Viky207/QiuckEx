@@ -5,8 +5,8 @@ import {
   Asset,
   BASE_FEE,
   Account,
-} from 'stellar-sdk';
-import type { PathPreviewRow } from './link-metadata';
+} from "stellar-sdk";
+import type { PathPreviewRow } from "./link-metadata";
 
 /** Explicit asset identity. Non-native assets must carry an issuer. */
 export interface AssetRef {
@@ -33,7 +33,7 @@ export interface PathPaymentOptions {
   slippageBps: number;
   memo?: string;
   memoType?: string;
-  network?: 'public' | 'testnet';
+  network?: "public" | "testnet";
 }
 
 export interface PathPaymentRoute {
@@ -119,7 +119,7 @@ export function buildUnsignedPathPaymentXdr(
   options: PathPaymentOptions,
 ): string {
   const networkPassphrase =
-    options.network === 'public' ? Networks.PUBLIC : Networks.TESTNET;
+    options.network === "public" ? Networks.PUBLIC : Networks.TESTNET;
 
   const transaction = new TransactionBuilder(
     new Account(userAccount.accountId, String(userAccount.sequenceNumber)),
@@ -138,9 +138,9 @@ export function buildUnsignedPathPaymentXdr(
  */
 export function formatSwapPathDisplay(path: string[]): string {
   if (path.length === 0) {
-    return 'Direct';
+    return "Direct";
   }
-  return path.join(' → ');
+  return path.join(" → ");
 }
 
 /**
@@ -152,6 +152,11 @@ export function calculateExchangeRate(
 ): number {
   const src = parseFloat(sourceAmount);
   const dst = parseFloat(destinationAmount);
+
+  if (!Number.isFinite(src) || !Number.isFinite(dst) || src === 0) {
+    return 0;
+  }
+
   return dst / src;
 }
 
@@ -170,7 +175,10 @@ export function calculateSlippage(
 
   const src = parseFloat(sourceAmount);
   const dst = parseFloat(destinationAmount);
-  const rate = dst / src;
+
+  if (!Number.isFinite(src) || !Number.isFinite(dst) || src === 0) {
+    return 0;
+  }
 
   // Estimate base slippage: 0.1% per hop (typical Stellar spread)
   const estimatedBaseSlippage = hopCount * 0.001;
