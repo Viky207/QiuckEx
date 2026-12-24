@@ -119,7 +119,7 @@ The emergency pause path is intentionally higher-risk than routine maintenance, 
 2. **Credential separation**: No single admin, deployer, or operator identity may hold both emergency pause permissions and upgrade authorization in the same environment.
 3. **Recovery drill**: Every quarter, operators run the pause drill in testnet, verify that event capture still matches the governance catalog, and confirm the contract can be safely unpaused or rolled back without data loss.
 4. **Operational escalation**: When a pause is activated, the incident lead must record the reason, the actor identity, the exact contract state affected, and the restoration plan before any service is reopened.
-5. **Documentation**: The detailed procedure lives in [../app/contract/docs/EMERGENCY_PAUSE_RUNBOOK.md](../app/contract/docs/EMERGENCY_PAUSE_RUNBOOK.md).
+5. **Documentation**: The detailed procedure lives in [../app/contract/docs/EMERGENCY_PAUSE_RUNBOOK.md](../app/contract/docs/EMERGENCY_PAUSE_RUNBOOK.md). For disputed, stuck, or irreconcilable escrows, follow the [Escrow Incident Response Runbook](./ESCROW-INCIDENT-RUNBOOK.md).
 
 ---
 

@@ -126,3 +126,4 @@ The exported Grafana dashboard JSON is committed at `docs/grafana-dashboard.json
 ## Related Documentation
 
 - [Backend README](../app/backend/README.md)
+- [Escrow Incident Response Runbook](./ESCROW-INCIDENT-RUNBOOK.md)

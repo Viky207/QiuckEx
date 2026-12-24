@@ -57,10 +57,59 @@ export class BranchPreviewAutoExpiryService {
   }
 
   /**
+   * Enforces that preview auto-expiry and cleanup only ever execute against
+   * Stellar testnet and never when mainnet flags or live API keys are present.
+   */
+  assertPreviewTestnetIsolation(env: NodeJS.ProcessEnv = process.env): void {
+    const network = (env.STELLAR_NETWORK ?? 'testnet').trim().toLowerCase();
+    if (network !== 'testnet') {
+      throw new Error(
+        `Branch preview isolation violation: STELLAR_NETWORK must be "testnet" (got "${network}")`,
+      );
+    }
+
+    if (
+      env.MAINNET_ENABLED === 'true' ||
+      env.ENABLE_MAINNET === 'true' ||
+      env.NEXT_PUBLIC_MAINNET === 'true'
+    ) {
+      throw new Error(
+        'Branch preview isolation violation: mainnet feature flags must not be enabled in preview environments',
+      );
+    }
+
+    for (const [key, value] of Object.entries(env)) {
+      if (typeof value === 'string' && value.includes('qx_live_')) {
+        throw new Error(
+          `Branch preview isolation violation: live API key (qx_live_) detected in environment variable ${key}`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Computes the deterministic isolated DB schema and cache prefix for a preview.
+   */
+  buildPreviewIsolationScope(preview: BranchPreviewEnvironment): {
+    schema: string;
+    keyPrefix: string;
+  } {
+    const slug =
+      preview.pullRequestNumber != null
+        ? `pr_${preview.pullRequestNumber}`
+        : preview.branchName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    return {
+      schema: `preview_${slug}`,
+      keyPrefix: `preview:${slug}:`,
+    };
+  }
+
+  /**
    * Marks stale previews inactive, records audit rows, and emits cleanup hooks.
    * Idempotent: only active, non-exempt previews are updated.
    */
   async runAutoExpirySweep(runId: string, now: Date = new Date()): Promise<number> {
+    this.assertPreviewTestnetIsolation();
     const candidates = await this.repository.findActiveForAutoExpiryEvaluation();
     let deactivated = 0;
 
@@ -146,6 +195,7 @@ export class BranchPreviewAutoExpiryService {
     runId: string,
     now: Date = new Date(),
   ): Promise<{ deleted: number; skipped: number }> {
+    this.assertPreviewTestnetIsolation();
     const expired = await this.repository.findExpiredForCleanup(now);
     let deleted = 0;
     let skipped = 0;

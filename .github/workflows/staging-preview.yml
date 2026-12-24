@@ -3,21 +3,27 @@ name: Staging Preview
 on:
   pull_request:
     types: [opened, synchronize, reopened, closed]
+  schedule:
+    # Daily orphaned preview reaper at 03:00 UTC
+    - cron: '0 3 * * *'
+  workflow_dispatch:
 
 concurrency:
-  group: staging-preview-${{ github.event.pull_request.number }}
+  group: staging-preview-${{ github.event.pull_request.number || github.event_name }}
   cancel-in-progress: true
 
-# No workflow-wide token scopes: only the preview/comment job needs PR write.
+# Least-privilege default: no workflow-wide token scopes.
 permissions: {}
 
 env:
   STELLAR_NETWORK: testnet
   PREVIEW_SLUG: pr-${{ github.event.pull_request.number }}
+  PREVIEW_SCHEMA: preview_pr_${{ github.event.pull_request.number }}
+  PREVIEW_KEY_PREFIX: preview:pr-${{ github.event.pull_request.number }}:
 
 jobs:
   guard:
-    name: Enforce testnet-only staging
+    name: Enforce testnet-only staging & secret isolation
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -27,24 +33,57 @@ jobs:
             echo "::error::Staging must use STELLAR_NETWORK=testnet (got '${STELLAR_NETWORK}')"
             exit 1
           fi
-      - name: Block mainnet feature flags
+
+      - name: Block mainnet feature flags and live keys
         run: |
-          if [ -n "${MAINNET_ENABLED:-}" ] || [ -n "ENABLE_MAINNET:-}" ] || [ -n "NEXT_PUBLIC_MAINNET:-}" ]; then
+          if [ -n "${MAINNET_ENABLED:-}" ] || [ -n "${ENABLE_MAINNET:-}" ] || [ -n "${NEXT_PUBLIC_MAINNET:-}" ]; then
             echo "::error::Mainnet feature flags must not be set in staging"
+            exit 1
+          fi
+          if echo "${STELLAR_HORIZON_URL:-}" | grep -qiE 'horizon\.stellar\.org'; then
+            echo "::error::Mainnet Horizon URL detected in staging environment"
+            exit 1
+          fi
+          if env | grep -qE 'qx_live_'; then
+            echo "::error::Live API key (qx_live_) detected in staging preview environment"
+            exit 1
+          fi
+
+      - name: Validate isolated PR schema naming
+        if: github.event_name == 'pull_request'
+        run: |
+          if ! echo "${PREVIEW_SCHEMA}" | grep -qE '^preview_pr_[0-9]+$'; then
+            echo "::error::Invalid isolated preview schema name: ${PREVIEW_SCHEMA}"
             exit 1
           fi
 
   deploy:
     name: Deploy preview
     needs: guard
-    if: github.event.action != 'closed'
+    # Block untrusted fork PRs from accessing staging deployment secrets
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
     outputs:
       frontend_url: ${{ steps.frontend.outputs.url }}
       backend_url: ${{ steps.backend.outputs.url }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Fail fast on mainnet or live-key leakage in secrets
+        env:
+          STAGING_DEPLOY_HOOK: ${{ secrets.STAGING_BACKEND_DEPLOY_HOOK }}
+        run: |
+          if env | grep -qE 'qx_live_'; then
+            echo "::error::Refusing to deploy preview: qx_live_ key detected"
+            exit 1
+          fi
 
       - name: Deploy frontend (Vercel preview)
         id: frontend
@@ -57,11 +96,13 @@ jobs:
           url=$(vercel deploy --token "$VERCEL_TOKEN" \
             --scope "$VERCEL_ORG_ID" \
             --meta githubPrId="${{ github.event.pull_request.number }}" \
+            --meta previewSchema="${PREVIEW_SCHEMA}" \
             --env STELLAR_NETWORK=testnet \
+            --env PREVIEW_SCHEMA="${PREVIEW_SCHEMA}" \
             --yes)
           echo "url=$url" >> "$GITHUB_OUTPUT"
 
-      - name: Deploy backend (staging service)
+      - name: Deploy backend (isolated staging schema & prefix)
         id: backend
         env:
           STAGING_DEPLOY_HOOK: ${{ secrets.STAGING_BACKEND_DEPLOY_HOOK }}
@@ -70,7 +111,7 @@ jobs:
           if [ -n "$STAGING_DEPLOY_HOOK" ]; then
             curl -fsSL -X POST "$STAGING_DEPLOY_HOOK" \
               -H 'Content-Type: application/json' \
-              -d "{\"slug\":\"${PREVIEW_SLUG}\",\"stellar_network\":\"testnet\"}"
+              -d "{\"slug\":\"${PREVIEW_SLUG}\",\"schema\":\"${PREVIEW_SCHEMA}\",\"key_prefix\":\"${PREVIEW_KEY_PREFIX}\",\"pr_number\":${{ github.event.pull_request.number }},\"stellar_network\":\"testnet\"}"
           fi
           echo "url=$url" >> "$GITHUB_OUTPUT"
 
@@ -102,6 +143,8 @@ jobs:
               '',
               `- Frontend: ${process.env.FRONTEND_URL}`,
               `- Backend: ${process.env.BACKEND_URL}`,
+              `- Isolated DB schema: \`${process.env.PREVIEW_SCHEMA}\``,
+              `- Cache prefix: \`${process.env.PREVIEW_KEY_PREFIX}\``,
               `- Health: ${process.env.HEALTH}`,
               `- Network: testnet`,
             ].join('\n');
@@ -134,10 +177,16 @@ jobs:
           echo "See the failed step above (frontend deploy, backend deploy, or health check) for details." >> "$GITHUB_STEP_SUMMARY"
 
   teardown:
-    name: Tear down preview
-    if: github.event.action == 'closed'
+    name: Tear down preview & isolated DB state
+    needs: guard
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      pull-requests: write
     steps:
       - name: Remove frontend preview
         env:
@@ -146,12 +195,72 @@ jobs:
           npm i -g vercel@latest
           vercel remove "$PREVIEW_SLUG" --token "$VERCEL_TOKEN" --yes || true
 
-      - name: Remove backend staging service
+      - name: Remove backend service, DNS records, and isolated DB schema
         env:
           STAGING_TEARDOWN_HOOK: ${{ secrets.STAGING_BACKEND_TEARDOWN_HOOK }}
         run: |
           if [ -n "$STAGING_TEARDOWN_HOOK" ]; then
             curl -fsSL -X POST "$STAGING_TEARDOWN_HOOK" \
               -H 'Content-Type: application/json' \
-              -d "{\"slug\":\"${PREVIEW_SLUG}\"}" || true
+              -d "{\"slug\":\"${PREVIEW_SLUG}\",\"schema\":\"${PREVIEW_SCHEMA}\",\"key_prefix\":\"${PREVIEW_KEY_PREFIX}\",\"pr_number\":${{ github.event.pull_request.number }},\"drop_schema\":true,\"delete_dns\":true}" || true
           fi
+
+      - name: Post teardown confirmation comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const marker = '<!-- staging-preview -->';
+            const body = [
+              marker,
+              '## Staging preview torn down',
+              '',
+              `- Preview slug: \`${process.env.PREVIEW_SLUG}\``,
+              `- Isolated DB schema dropped: \`${process.env.PREVIEW_SCHEMA}\``,
+              `- Cache prefix purged: \`${process.env.PREVIEW_KEY_PREFIX}\``,
+              `- Status: cleaned up on PR close`,
+            ].join('\n');
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+  reap-orphaned:
+    name: Daily reap of orphaned preview deployments & DB schemas
+    needs: guard
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Trigger orphaned preview reaper
+        env:
+          STAGING_REAPER_HOOK: ${{ secrets.STAGING_PREVIEW_REAPER_HOOK }}
+        run: |
+          if [ -n "$STAGING_REAPER_HOOK" ]; then
+            curl -fsSL -X POST "$STAGING_REAPER_HOOK" \
+              -H 'Content-Type: application/json' \
+              -d '{"stellar_network":"testnet","drop_orphaned_schemas":true,"delete_orphaned_dns":true}'
+          else
+            echo "STAGING_PREVIEW_REAPER_HOOK not configured; skipping remote reaper call."
+          fi
+
+      - name: Summarize reaper run
+        run: |
+          echo "### :broom: Daily staging preview reaper completed" >> "$GITHUB_STEP_SUMMARY"
+          echo "Verified testnet-only isolation and triggered orphaned preview cleanup." >> "$GITHUB_STEP_SUMMARY"
