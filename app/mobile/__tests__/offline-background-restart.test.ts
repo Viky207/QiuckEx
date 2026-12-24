@@ -498,7 +498,7 @@ describe("offline queue error outcomes (#791)", () => {
 
   it("persists the same idempotency key across reads and passes it to the handler", async () => {
     const seen: any[] = [];
-    registerActionHandler("idem", async (_p: any, ctx: any) => { seen.push(ctx?.idempotencyKey); });
+    registerActionHandler("idem", async (_p: any, key: string) => { seen.push(key); });
     const a = await enqueueAction("idem", {});
     const [stored] = await getOfflineQueue();
     expect(stored.idempotencyKey).toBe(a.idempotencyKey);

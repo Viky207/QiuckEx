@@ -1,9 +1,9 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import NetInfo from "@react-native-community/netinfo";
 import {
   MAX_QUEUE_ITEMS,
   backoffDelayMs,
   classifyQueueError,
-  generateIdempotencyKey,
 } from "./offline-queue-errors";
 
 export type QueueActionStatus =
@@ -14,6 +14,33 @@ export type QueueActionStatus =
   | "dead_letter"
   | "quarantined"
   | "conflict";
+
+/**
+ * How the queue should behave when server state has changed underneath a
+ * queued action before it can be replayed.
+ *
+ * - retry            Re-attempt without any conflict checks (pure network
+ *                    failures, idempotent writes already guarded server-side).
+ * - drop             Silently discard the action when a definitive conflict is
+ *                    detected (e.g. already-applied / permanent server error).
+ * - require-confirm  Pause replay and surface the conflict to the user so they
+ *                    can decide whether to proceed or discard.
+ */
+export type ConflictPolicy = "retry" | "drop" | "require-confirm";
+
+/**
+ * Terminal or informational outcome stored once an action finishes processing.
+ * Persisted on the queue entry so the inspector can show a full audit trail.
+ */
+export type ActionOutcome =
+  | "success"
+  | "dropped-expired"
+  | "dropped-already-applied"
+  | "dropped-permanent-failure"
+  | "awaiting-user-confirmation"
+  | "user-confirmed"
+  | "user-discarded"
+  | "failed";
 
 export interface QueuedAction<T = any> {
   id: string;
@@ -27,6 +54,12 @@ export interface QueuedAction<T = any> {
   idempotencyKey?: string;
   dependsOn?: string[];
   nextRetryAt?: number;
+  /** Conflict policy declared by the action type at enqueue time (defaults to "retry"). */
+  conflictPolicy?: ConflictPolicy;
+  /** Terminal outcome recorded after processing. */
+  outcome?: ActionOutcome | null;
+  /** Human-readable summary shown in the inspector after processing. */
+  outcomeMessage?: string | null;
 }
 
 export interface EnqueueOptions {
@@ -62,6 +95,36 @@ export function recordQueueTelemetry(telemetry: QueueTelemetry): void {
 
 const OFFLINE_QUEUE_KEY = "quickex.offline-queue.v1";
 const DEFAULT_MAX_ATTEMPTS = 5;
+
+/**
+ * HTTP status codes that indicate the server definitively rejected the action
+ * and retrying with the same payload will never succeed.
+ */
+const PERMANENT_FAILURE_STATUSES = new Set([400, 404, 409, 410, 422]);
+
+// ---------------------------------------------------------------------------
+// Conflict-policy registry
+// ---------------------------------------------------------------------------
+
+/**
+ * Each action type can declare a conflict policy by calling
+ * `registerConflictPolicy` at module initialisation time.
+ *
+ * Types that do not register default to "retry".
+ */
+const conflictPolicies: Record<string, ConflictPolicy> = {};
+
+export function registerConflictPolicy(
+  type: string,
+  policy: ConflictPolicy,
+): void {
+  conflictPolicies[type] = policy;
+}
+
+export function getConflictPolicy(type: string): ConflictPolicy {
+  return conflictPolicies[type] ?? "retry";
+}
+
 
 /**
  * Retrieves all queued actions from local storage.
@@ -130,8 +193,9 @@ export async function enqueueAction<T = any>(
     }
   }
 
+  const id = `act_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
   const newAction: QueuedAction<T> = {
-    id: `act_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
+    id,
     type,
     payload,
     timestamp: Date.now(),
@@ -139,8 +203,13 @@ export async function enqueueAction<T = any>(
     attempts: 0,
     maxAttempts: options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
     failureReason: null,
-    idempotencyKey: options?.idempotencyKey ?? generateIdempotencyKey(),
+    // Stable key: defaults to the action id so every replay of the same queued
+    // entry reuses the identical key and benefits from server-side deduplication.
+    idempotencyKey: options?.idempotencyKey ?? id,
     dependsOn: options?.dependsOn?.filter(Boolean) ?? [],
+    conflictPolicy: getConflictPolicy(type),
+    outcome: null,
+    outcomeMessage: null,
   };
 
   queue.push(newAction);
@@ -203,7 +272,7 @@ export async function updateQueueItem(
 
 export type ActionHandler<T = any> = (
   payload: T,
-  context?: { idempotencyKey?: string },
+  idempotencyKey: string,
 ) => Promise<void>;
 const handlers: Record<string, ActionHandler> = {};
 
@@ -215,12 +284,63 @@ export function registerActionHandler<T = any>(
 }
 
 /**
+ * Reset both registries. Intended for use in tests only so each test starts
+ * with a clean slate and does not leak policy or handler state.
+ */
+export function resetRegistries(): void {
+  for (const key of Object.keys(conflictPolicies)) {
+    delete conflictPolicies[key];
+  }
+  for (const key of Object.keys(handlers)) {
+    delete handlers[key];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Conflict classification helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Inspect an error thrown by an action handler and decide whether it
+ * represents a known conflict condition.
+ */
+function classifyError(error: unknown): {
+  isExpiredTarget: boolean;
+  isAlreadyApplied: boolean;
+  isPermanentFailure: boolean;
+} {
+  const message =
+    error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  const statusCode =
+    error instanceof ActionError ? error.statusCode : undefined;
+
+  const isExpiredTarget =
+    message.includes("expired") ||
+    message.includes("expir") ||
+    statusCode === 410; // Gone
+
+  const isAlreadyApplied =
+    message.includes("already") ||
+    message.includes("duplicate") ||
+    message.includes("idempotency_key_reused") ||
+    statusCode === 409;
+
+  const isPermanentFailure =
+    (statusCode !== undefined && PERMANENT_FAILURE_STATUSES.has(statusCode)) ||
+    message.includes("permanently") ||
+    message.includes("invalid payload") ||
+    message.includes("validation");
+
+  return { isExpiredTarget, isAlreadyApplied, isPermanentFailure };
+}
+
+/**
  * Resolves/executes the target action logic based on type.
  */
 export async function executeAction(action: QueuedAction): Promise<void> {
   const handler = handlers[action.type];
   if (handler) {
-    await handler(action.payload, { idempotencyKey: action.idempotencyKey });
+    await handler(action.payload, action.idempotencyKey ?? action.id);
     return;
   }
 
@@ -341,7 +461,12 @@ export async function retryQueuedAction(
     });
   }
 
-  await updateQueueItem(id, { status: "retrying", failureReason: null });
+  await updateQueueItem(id, {
+    status: "retrying",
+    failureReason: null,
+    outcome: null,
+    outcomeMessage: null,
+  });
 
   try {
     await executeAction(action);
@@ -350,6 +475,8 @@ export async function retryQueuedAction(
       attempts: action.attempts + 1,
       failureReason: null,
       nextRetryAt: undefined,
+      outcome: "success",
+      outcomeMessage: "Action completed successfully.",
     });
     recordQueueTelemetry({
       event: "complete",
@@ -368,6 +495,66 @@ export async function retryQueuedAction(
         status: "pending",
         failureReason: `Session expired (401): ${msg}`,
       });
+    }
+    // Structured errors (ActionError / well-known messages) follow the action's
+    // declared conflict policy.
+    const structured =
+      error instanceof ActionError ||
+      /expir|already|duplicate|idempotency_key_reused|permanently|invalid payload|validation/i.test(
+        String(msg),
+      );
+    if (structured) {
+      const { isExpiredTarget, isAlreadyApplied, isPermanentFailure } =
+        classifyError(error);
+      const policy = action.conflictPolicy ?? getConflictPolicy(action.type);
+      const done = (outcome: ActionOutcome, outcomeMessage: string) =>
+        updateQueueItem(id, {
+          status: "completed",
+          attempts: action.attempts + 1,
+          failureReason: msg,
+          nextRetryAt: undefined,
+          outcome,
+          outcomeMessage,
+        });
+      const awaitUser = (outcomeMessage: string) =>
+        updateQueueItem(id, {
+          status: "conflict",
+          attempts: action.attempts + 1,
+          failureReason: msg,
+          nextRetryAt: undefined,
+          outcome: "awaiting-user-confirmation",
+          outcomeMessage,
+        });
+      if (isAlreadyApplied) {
+        return done(
+          "dropped-already-applied",
+          "This action was already applied on the server. No further action needed.",
+        );
+      }
+      if (isExpiredTarget) {
+        if (policy === "require-confirm") {
+          return awaitUser(
+            "The target (e.g. payment link) expired while you were offline. Do you still want to proceed?",
+          );
+        }
+        return done(
+          "dropped-expired",
+          "The target expired while offline. The action has been automatically discarded.",
+        );
+      }
+      if (isPermanentFailure) {
+        if (policy === "require-confirm") {
+          return awaitUser(
+            "This action failed with an error that cannot be retried. Review the details and decide whether to discard it.",
+          );
+        }
+        if (policy === "drop") {
+          return done(
+            "dropped-permanent-failure",
+            "Action permanently rejected by server and has been discarded.",
+          );
+        }
+      }
     }
     if (kind === "conflict") {
       recordQueueTelemetry({ event: "fail", actionId: id, type: action.type, error: "conflict" });
@@ -400,6 +587,8 @@ export async function retryQueuedAction(
       attempts: nextAttempts,
       failureReason,
       nextRetryAt: isDeadLetter ? undefined : Date.now() + delayMs,
+      outcome: "failed",
+      outcomeMessage: `Action failed: ${reason}`,
     });
 
     recordQueueTelemetry({
@@ -411,6 +600,83 @@ export async function retryQueuedAction(
     });
     return updated;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Development / QA mock handlers
+// ---------------------------------------------------------------------------
+
+/**
+ * Registers all mock action handlers for development and QA builds.
+ * These handlers should NEVER be registered in production builds.
+ * Call this function from the offline-queue-inspector or test setup.
+ */
+export function registerMockHandlers(): void {
+  registerActionHandler("mock-success", async () => {
+    await new Promise((resolve) => setTimeout(resolve, 800));
+  });
+
+  registerActionHandler("mock-failure", async () => {
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    throw new Error("Simulated network timeout/offline error");
+  });
+
+  registerActionHandler("mock-expired-link", async () => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    throw new ActionError("Payment link has expired", 410);
+  });
+
+  registerActionHandler("mock-already-applied", async () => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    throw new ActionError("Transaction already applied: idempotency_key_reused", 409);
+  });
+
+  registerActionHandler("mock-permanent-failure", async () => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    throw new ActionError("Invalid payload: validation failed", 422);
+  });
+
+  registerActionHandler("mock-payment", async () => {
+    const net = await NetInfo.fetch();
+    if (!net.isConnected) {
+      throw new Error("Cannot send payment: Device is offline");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// User-confirmation helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Called when the user chooses to proceed with a conflicted action.
+ * Resets status to pending so `processOfflineQueue` will replay it.
+ */
+export async function confirmQueuedAction(
+  id: string,
+): Promise<QueuedAction | null> {
+  return updateQueueItem(id, {
+    status: "pending",
+    outcome: "user-confirmed",
+    outcomeMessage: "User confirmed — will retry on next sync.",
+    failureReason: null,
+  });
+}
+
+/**
+ * Called when the user chooses to discard a conflicted action.
+ * Marks it completed so it no longer blocks replay runs.
+ */
+export async function discardQueuedAction(
+  id: string,
+): Promise<QueuedAction | null> {
+  return updateQueueItem(id, {
+    status: "completed",
+    outcome: "user-discarded",
+    outcomeMessage: "Discarded by user.",
+    failureReason: null,
+  });
 }
 
 /**

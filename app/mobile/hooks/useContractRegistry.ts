@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { checkSchemaCompatibility } from '../services/contract-schema-compat';
 import { ContractRegistryService } from '../services/contract-registry';
 
 export type ContractRegistryStatus =
@@ -56,6 +57,16 @@ export function useContractRegistry(requiredContracts: string[], backendUrl: str
         setMissingContracts(missing);
         setStatus('incompatible');
         setError(`Missing contract definitions: ${missing.join(', ')}`);
+        return;
+      }
+
+      const incompatible = requiredContractNames
+        .map(c => checkSchemaCompatibility(result.registry[c]))
+        .find(r => !r.compatible);
+      if (incompatible) {
+        setIsReady(false);
+        setStatus('incompatible');
+        setError(incompatible.reason ?? 'Incompatible contract schema');
         return;
       }
 

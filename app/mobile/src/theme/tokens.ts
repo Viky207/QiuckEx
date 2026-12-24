@@ -11,6 +11,16 @@
  */
 
 // ---------------------------------------------------------------------------
+// 0. Shared design tokens (#804)
+// ---------------------------------------------------------------------------
+import {
+  paymentStatusTokens,
+  networkBadgeTokens,
+} from '@quickex/design-tokens';
+
+export { paymentStatusTokens, networkBadgeTokens };
+
+// ---------------------------------------------------------------------------
 // 1. Token interface
 // ---------------------------------------------------------------------------
 
@@ -258,12 +268,12 @@ export const LightTheme: ThemeTokens = {
   tint: '#0A7EA4',
 
   status: {
-    success: '#10B981',
-    successBg: '#ECFDF5',
-    warning: '#F59E0B',
-    warningBg: '#FFF3E5',
-    error: '#EF4444',
-    errorBg: '#FEF2F2',
+    success: paymentStatusTokens.confirmed.light.foreground,
+    successBg: paymentStatusTokens.confirmed.light.background,
+    warning: paymentStatusTokens.pending.light.foreground,
+    warningBg: paymentStatusTokens.pending.light.background,
+    error: paymentStatusTokens.disputed.light.foreground,
+    errorBg: paymentStatusTokens.disputed.light.background,
     info: '#2563EB',
     infoBg: '#E3F2FD',
   },
@@ -273,8 +283,8 @@ export const LightTheme: ThemeTokens = {
 
   skeleton: '#E5E7EB',
 
-  networkMainnet: '#10B981',
-  networkTestnet: '#F59E0B',
+  networkMainnet: networkBadgeTokens.mainnet.light.accent,
+  networkTestnet: networkBadgeTokens.testnet.light.accent,
 
   chartColors: ['#2563EB', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#EC4899'],
 
@@ -375,12 +385,12 @@ export const DarkTheme: ThemeTokens = {
   tint: '#FFFFFF',
 
   status: {
-    success: '#34D399',
-    successBg: '#064E3B',
-    warning: '#FBBF24',
-    warningBg: '#78350F',
-    error: '#F87171',
-    errorBg: '#7F1D1D',
+    success: paymentStatusTokens.confirmed.dark.foreground,
+    successBg: paymentStatusTokens.confirmed.dark.background,
+    warning: paymentStatusTokens.pending.dark.foreground,
+    warningBg: paymentStatusTokens.pending.dark.background,
+    error: paymentStatusTokens.disputed.dark.foreground,
+    errorBg: paymentStatusTokens.disputed.dark.background,
     info: '#60A5FA',
     infoBg: '#1E3A5F',
   },
@@ -390,8 +400,8 @@ export const DarkTheme: ThemeTokens = {
 
   skeleton: '#2D3139',
 
-  networkMainnet: '#34D399',
-  networkTestnet: '#FBBF24',
+  networkMainnet: networkBadgeTokens.mainnet.dark.accent,
+  networkTestnet: networkBadgeTokens.testnet.dark.accent,
 
   chartColors: ['#60A5FA', '#34D399', '#FBBF24', '#F87171', '#A78BFA', '#F472B6'],
 

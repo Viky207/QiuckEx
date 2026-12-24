@@ -1,0 +1,34 @@
+{
+  "name": "@quickex/design-tokens",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Unified design tokens for QuickEx Next.js (Tailwind CSS) and Expo React Native apps.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./tokens.json": "./tokens.json",
+    "./css": "./dist/tokens.css",
+    "./tailwind-preset": {
+      "types": "./dist/tailwind-preset.d.ts",
+      "import": "./dist/tailwind-preset.js",
+      "default": "./dist/tailwind-preset.js"
+    }
+  },
+  "files": [
+    "dist",
+    "tokens.json"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check:contrast": "node scripts/check-contrast.mjs",
+    "type-check": "node scripts/build.mjs"
+  }
+}

@@ -221,13 +221,13 @@ async function enqueueFeedback(
 // classify 4xx as terminal and 5xx as transient.
 registerActionHandler(
   FEEDBACK_QUEUE_ACTION,
-  async (data: { apiUrl: string; payload: FeedbackPayload; correlationId: string }, ctx) => {
+  async (data: { apiUrl: string; payload: FeedbackPayload; correlationId: string }, idempotencyKey?: string) => {
     const res = await fetch(`${data.apiUrl}/feedback`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-Correlation-Id': data.correlationId,
-        'Idempotency-Key': ctx?.idempotencyKey ?? data.correlationId,
+        'Idempotency-Key': idempotencyKey ?? data.correlationId,
       },
       body: JSON.stringify(data.payload),
     });

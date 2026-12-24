@@ -1,15 +1,21 @@
-import { redirect } from "next/navigation";
 import { ReactNode } from "react";
 
-// Mock auth check
-const checkIsAdmin = () => {
-  // In a real app, this would check cookies/session
-  const isAdmin = true; // Set to true for demo purposes
-  return isAdmin;
-};
+import { AdminAuthGate } from "@/components/admin/AdminAuthGate";
 
+/**
+ * Admin routes render only after the session-scoped admin key is verified by the
+ * backend (see AdminAuthGate). There is no client-side bypass: without a verified
+ * key, no admin content is rendered.
+ */
 export default function AdminLayout({ children }: { children: ReactNode }) {
-  if (!checkIsAdmin()) {
+  return <AdminAuthGate>{children}</AdminAuthGate>;
+}
+import { redirect } from "next/navigation";
+import { ReactNode } from "react";
+import { checkIsAdmin } from "@/lib/admin-auth";
+
+export default async function AdminLayout({ children }: { children: ReactNode }) {
+  if (!(await checkIsAdmin())) {
     redirect("/"); // Admin routes are inaccessible to non-admin users
   }
 

@@ -76,6 +76,60 @@ Public API errors return a stable machine-readable `code` alongside a human-read
 - **Safe user action:** Retry after a delay using backoff. Check the service status page if one is published. Avoid tight retry loops.
 - **Operator escalation:** Escalate if unavailability persists beyond the expected maintenance or retry window. Include the timestamp and endpoint.
 
+### `WALLET_PROOF_REQUIRED`
+
+- **Likely cause:** The endpoint requires a signed wallet ownership proof header or payload, and none was provided.
+- **Safe user action:** Request a fresh wallet challenge, sign it with the active Stellar wallet, and retry the request with the proof attached.
+- **Operator escalation:** Escalate only if a properly attached wallet proof is still rejected as missing. Include the endpoint and timestamp.
+
+### `INVALID_WALLET_PROOF`
+
+- **Likely cause:** The supplied wallet proof signature is malformed, expired, or does not verify against the claimed public key.
+- **Safe user action:** Generate a new challenge and re-sign with the expected wallet keypair. Verify the system clock is accurate and the challenge has not expired.
+- **Operator escalation:** Escalate if valid signatures from supported wallets consistently fail verification. Include the wallet client type and timestamp (never include private keys).
+
+### `WALLET_MISMATCH`
+
+- **Likely cause:** The authenticated wallet public key does not match the wallet that owns or is authorized for the target resource.
+- **Safe user action:** Confirm the connected wallet account matches the account associated with the username or payment resource, then retry.
+- **Operator escalation:** Escalate if ownership appears incorrect in the registry. Include the resource identifier and timestamp.
+
+### `ROTATION_NOT_AUTHORIZED`
+
+- **Likely cause:** A username key-rotation request was missing a required signature or was signed by a key not authorized for the rotation step.
+- **Safe user action:** Ensure the rotation request is signed by the current authorized key (and new key where required) before retrying.
+- **Operator escalation:** Escalate if an authorized key holder cannot complete rotation. Include the username and timestamp.
+
+### `ROTATION_KEY_IN_USE`
+
+- **Likely cause:** The target replacement public key is already associated with another registered username.
+- **Safe user action:** Choose a distinct Stellar public key that is not currently bound to another username and retry.
+- **Operator escalation:** Escalate if the key is unexpectedly associated with an unknown username. Include the public key and timestamp.
+
+### `ROTATION_ALREADY_PENDING`
+
+- **Likely cause:** A key rotation has already been announced for this username and has not yet been activated or cancelled.
+- **Safe user action:** Wait for the pending rotation's activation window to elapse, or cancel the existing pending rotation before announcing a new one.
+- **Operator escalation:** Escalate if a pending rotation appears stuck past its activation window. Include the username and timestamp.
+
+### `ROTATION_ALREADY_ACTIVE`
+
+- **Likely cause:** The referenced key rotation has already been activated and cannot be applied again.
+- **Safe user action:** Refresh the username's current key state; no further activation call is needed.
+- **Operator escalation:** Usually not required unless the active key does not reflect the completed rotation.
+
+### `ROTATION_REVOKED`
+
+- **Likely cause:** The key rotation was previously cancelled/revoked and can no longer be activated.
+- **Safe user action:** Start a new key-rotation announcement if you still intend to rotate the username's key.
+- **Operator escalation:** Escalate if the rotation was revoked unexpectedly. Include the username and timestamp.
+
+### `DUPLICATE_TRANSACTION`
+
+- **Likely cause:** A payment or settlement submission with the same transaction hash or idempotency key has already been recorded.
+- **Safe user action:** Fetch the existing transaction status rather than resubmitting. Do not generate a duplicate transfer for the same order.
+- **Operator escalation:** Escalate if the recorded transaction details do not match the expected payment. Include the transaction hash and timestamp.
+
 ---
 
 ## Unknown or new codes

@@ -1,5 +1,5 @@
 import { getQuickexApiBase } from "../lib/api";
-import { MOCK_USERS, User } from "../lib/mockData";
+import type { User } from "../lib/mockData";
 
 export type DiscoveryCategory = "all" | "trending" | "recent" | "featured";
 
@@ -63,8 +63,22 @@ function mapBackendProfileToUser(
 }
 
 /**
- * Fetch creators from backend discovery endpoints with fallback to local mock data.
- * Supports filtering by category and search term, with pagination boundaries.
+ * Discovery could not reach the backend. The page shows an explicit error and
+ * a retry action; it never substitutes placeholder creators.
+ */
+export class DiscoveryUnavailableError extends Error {
+  constructor(message = "Discovery is unavailable right now. Please try again.") {
+    super(message);
+    this.name = "DiscoveryUnavailableError";
+  }
+}
+
+/**
+ * Fetch creators from live backend discovery endpoints. Supports filtering by
+ * category and search term, with pagination boundaries.
+ *
+ * Throws `DiscoveryUnavailableError` when the backend cannot serve the request.
+ * Fixture data is never used here; it belongs only in unit and Storybook tests.
  */
 export async function fetchDiscoveryProfiles(
   params: DiscoveryFilterParams,
@@ -73,7 +87,6 @@ export async function fetchDiscoveryProfiles(
   const apiBase = getQuickexApiBase();
 
   let fetchedUsers: User[] = [];
-  let isDegraded = false;
 
   try {
     if (query.trim().length >= 2) {
@@ -148,6 +161,12 @@ export async function fetchDiscoveryProfiles(
         fetch(`${apiBase}/username/recently-active?limit=25`, { headers: { Accept: "application/json" }, cache: "no-store" }),
       ]);
 
+      const trendOk = trendRes.status === "fulfilled" && trendRes.value.ok;
+      const recentOk = recentRes.status === "fulfilled" && recentRes.value.ok;
+      if (!trendOk && !recentOk) {
+        throw new DiscoveryUnavailableError();
+      }
+
       const list: User[] = [];
       if (trendRes.status === "fulfilled" && trendRes.value.ok) {
         const trendData = await trendRes.value.json();
@@ -167,36 +186,13 @@ export async function fetchDiscoveryProfiles(
         seen.add(user.username);
         return true;
       });
-
-      if (fetchedUsers.length === 0) {
-        throw new Error("No backend users returned");
-      }
     }
-  } catch {
-    // Graceful degraded mode: fallback to MOCK_USERS
-    isDegraded = true;
-    fetchedUsers = [...MOCK_USERS];
+  } catch (err) {
+    if (err instanceof DiscoveryUnavailableError) throw err;
+    throw new DiscoveryUnavailableError();
   }
 
-  // Filter local dataset if degraded or needed
-  let filtered = fetchedUsers;
-  if (isDegraded) {
-    if (category === "trending") {
-      filtered = filtered.filter((u) => u.isTrending);
-    } else if (category === "recent") {
-      filtered = filtered.filter((u) => u.isRecentlyActive);
-    }
-
-    if (query.trim()) {
-      const q = query.trim().toLowerCase();
-      filtered = filtered.filter(
-        (u) =>
-          u.name.toLowerCase().includes(q) ||
-          u.username.toLowerCase().includes(q) ||
-          u.bio.toLowerCase().includes(q),
-      );
-    }
-  }
+  const filtered = fetchedUsers;
 
   const total = filtered.length;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -210,6 +206,6 @@ export async function fetchDiscoveryProfiles(
     page: currentPage,
     pageSize,
     totalPages,
-    isDegraded,
+    isDegraded: false,
   };
 }

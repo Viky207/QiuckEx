@@ -28,3 +28,18 @@ export class BulkOperationsController {
     return status;
   }
 }
+
+@ApiTags('Links - Bulk')
+@ApiBearerAuth()
+@UseGuards(ApiKeyGuard)
+@Controller('links/bulk')
+export class BulkLinksController {
+  constructor(private readonly service: BulkOperationsService) {}
+
+  @Post(':batchId/retry-failed')
+  @RequireScopes('admin')
+  @ApiOperation({ summary: 'Retry only the failed rows of a partially failed batch' })
+  retryFailed(@Param('batchId') batchId: string) {
+    return this.service.retryFailed(batchId);
+  }
+}
