@@ -103,18 +103,20 @@ pub fn resolve_arbiter_bps(env: &Env, token: &Address) -> u32 {
 /// **Caller is responsible for authorization** — call only from admin entry points.
 ///
 /// # Errors
-/// Returns `None` if cooldown period has not elapsed since the last rotation.
+/// Returns [`QuickexError::RotationCooldownActive`](crate::errors::QuickexError::RotationCooldownActive)
+/// if the 24-hour cooldown period has not elapsed since the last rotation.
 pub fn rotate_collector(env: &Env, new_collector: &Address) -> Result<u32, crate::errors::QuickexError> {
     let now = env.ledger().timestamp();
     let last_rotation = storage::get_fee_collector_last_rotation(env);
 
     if last_rotation > 0 && now.saturating_sub(last_rotation) < storage::FEE_COLLECTOR_ROTATION_COOLDOWN_SECS {
-        return Err(crate::errors::QuickexError::InvalidAmount); // Reuse for "cooldown not elapsed"
+        return Err(crate::errors::QuickexError::RotationCooldownActive);
     }
 
     let current = storage::get_fee_collector_index(env);
     let next = current.saturating_add(1);
     let previous_collector = storage::get_fee_collector_at(env, current);
+    let cooldown_unlock_at = now.saturating_add(storage::FEE_COLLECTOR_ROTATION_COOLDOWN_SECS);
 
     storage::set_fee_collector_index(env, next);
     storage::set_fee_collector_at(env, next, new_collector);
@@ -124,10 +126,18 @@ pub fn rotate_collector(env: &Env, new_collector: &Address) -> Result<u32, crate
     let entry = crate::types::FeeCollectorRotationEntry {
         rotation_index: next,
         collector: new_collector.clone(),
-        previous_collector,
+        previous_collector: previous_collector.clone(),
         rotated_at: now,
     };
     storage::add_fee_collector_rotation_entry(env, &entry);
+
+    crate::events::publish_fee_collector_rotation_event(
+        env,
+        previous_collector,
+        new_collector.clone(),
+        next,
+        cooldown_unlock_at,
+    );
 
     Ok(next)
 }

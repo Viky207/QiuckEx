@@ -86,6 +86,8 @@ pub enum QuickexError {
     /// `MAX_ARBITERS`, containing a duplicate address, or with an
     /// `arbiter_threshold` outside `1..=arbiters.len()`.
     QuorumOutOfBounds = 325,
+    /// Fee collector rotation cooldown window (24h) has not yet elapsed.
+    RotationCooldownActive = 326,
     // Stealth address errors (400-499)
     /// Derived stealth address does not match the provided one.
     StealthAddressMismatch = 400,

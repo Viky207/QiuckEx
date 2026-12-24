@@ -1644,7 +1644,7 @@ impl QuickexContract {
     /// Enforces a 24-hour cooldown between rotations and maintains rotation history.
     ///
     /// # Errors
-    /// * `InvalidAmount` – Cooldown period has not elapsed since the last rotation
+    /// * `RotationCooldownActive` – Cooldown period has not elapsed since the last rotation
     pub fn rotate_fee_collector(
         env: Env,
         caller: Address,
@@ -2077,5 +2077,56 @@ impl QuickexContract {
     /// Get all roles assigned to an account.
     pub fn get_roles(env: Env, account: Address) -> Vec<Role> {
         storage::get_roles(&env, &account)
+    }
+
+    // -----------------------------------------------------------------------
+    // X-Ray ZK Verifier (Issues #456, #697)
+    // -----------------------------------------------------------------------
+
+    /// Verify an X-Ray privacy proof (`0x01` testnet opening or `0x02` Groth16 BLS12-381).
+    pub fn verify_proof(env: Env, commitment: BytesN<32>, proof: Bytes) -> bool {
+        zk_verifier::verify_proof(&env, &commitment, &proof)
+    }
+
+    /// Reference helper for computing a version `0x01` X-Ray commitment.
+    pub fn create_xray_commitment(
+        env: Env,
+        amount: i128,
+        blinding: BytesN<32>,
+    ) -> Result<BytesN<32>, QuickexError> {
+        zk_verifier::compute_commitment(&env, amount, &blinding).ok_or(QuickexError::InvalidAmount)
+    }
+
+    /// Register or update the Groth16 BLS12-381 verifying key (**admin only**, Issue #697).
+    pub fn set_zk_verifying_key(
+        env: Env,
+        caller: Address,
+        vk: zk_verifier::ZkVerifyingKey,
+    ) -> Result<(), QuickexError> {
+        pause_policy::require_admin_entry_allowed(&env)?;
+        hook::assert_not_reentrant(&env)?;
+        admin::require_admin(&env, &caller)?;
+        let ic_len = vk.ic.len();
+        zk_verifier::set_verifying_key(&env, &vk)?;
+        events::publish_zk_verifying_key_updated(&env, caller, ic_len);
+        Ok(())
+    }
+
+    /// Get the registered Groth16 BLS12-381 verifying key, if any.
+    pub fn get_zk_verifying_key(env: Env) -> Option<zk_verifier::ZkVerifyingKey> {
+        zk_verifier::get_verifying_key(&env)
+    }
+
+    /// Explicitly enable or disable version `0x01` plaintext openings (**admin only**, Issue #697).
+    pub fn set_zk_v1_allowed(
+        env: Env,
+        caller: Address,
+        allowed: bool,
+    ) -> Result<(), QuickexError> {
+        pause_policy::require_admin_entry_allowed(&env)?;
+        hook::assert_not_reentrant(&env)?;
+        admin::require_admin(&env, &caller)?;
+        zk_verifier::set_v1_allowed(&env, allowed);
+        Ok(())
     }
 }
