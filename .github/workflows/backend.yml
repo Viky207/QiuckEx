@@ -9,6 +9,8 @@ on:
     branches: [main, develop]
     paths:
       - "app/backend/**"
+      - "docs/openapi.json"
+      - "docs/API-CHANGELOG.md"
 
 # No workflow-wide token scopes: every job declares its exact needs below.
 permissions: {}
@@ -143,3 +145,43 @@ jobs:
           SUPABASE_URL: https://test.supabase.co
           SUPABASE_ANON_KEY: test-key
           DATABASE_URL: postgresql://ci_test:ci_test_password@localhost:5432/quickex_test
+
+  openapi-breaking-check:
+    name: OpenAPI Breaking-Change Gate
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: "20"
+
+      - name: Compare docs/openapi.json against base branch
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HAS_BREAKING_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'needs:breaking-change') }}
+        run: |
+          set -euo pipefail
+          git fetch origin "$BASE_REF" --depth=1
+          if ! git show "origin/$BASE_REF:docs/openapi.json" > /tmp/openapi-base.json 2>/dev/null; then
+            echo "No baseline docs/openapi.json on origin/$BASE_REF; skipping diff."
+            exit 0
+          fi
+
+          ARGS=(--base /tmp/openapi-base.json --head docs/openapi.json)
+          if [ "$HAS_BREAKING_LABEL" = "true" ]; then
+            ARGS+=(--allow-breaking)
+          fi
+          if git diff --name-only "origin/$BASE_REF...HEAD" -- docs/API-CHANGELOG.md | grep -q "docs/API-CHANGELOG.md"; then
+            ARGS+=(--changelog-updated)
+          fi
+
+          node scripts/check-openapi-breaking.mjs "${ARGS[@]}"

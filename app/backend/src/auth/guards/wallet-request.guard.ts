@@ -4,6 +4,7 @@ import {
   Injectable,
   UnauthorizedException,
 } from "@nestjs/common";
+import { ERROR_CODES } from "@quickex/error-codes";
 import type { Request } from "express";
 import { WalletRequestAuthService } from "../wallet-request-auth.service";
 
@@ -22,7 +23,7 @@ export class WalletRequestGuard implements CanActivate {
       typeof signature !== "string"
     )
       throw new UnauthorizedException({
-        code: "WALLET_PROOF_REQUIRED",
+        code: ERROR_CODES.WALLET_PROOF_REQUIRED,
         message: "Wallet ownership proof is required",
       });
     this.proofs.authorize({

@@ -1,0 +1,25 @@
+{
+  "name": "@quickex/error-codes",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Canonical stable public API error-code registry for QuickEx backend, frontend, mobile, and docs.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./src/index.js",
+  "module": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.js",
+      "default": "./src/index.js"
+    }
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "build": "node -e \"import('./src/index.js').then((m) => console.log('@quickex/error-codes:', Object.keys(m.ERROR_CODE_REGISTRY).length, 'codes'))\"",
+    "type-check": "node -e \"import('./src/index.js')\""
+  }
+}

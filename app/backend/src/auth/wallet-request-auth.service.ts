@@ -4,6 +4,7 @@ import {
   Injectable,
   UnauthorizedException,
 } from "@nestjs/common";
+import { ERROR_CODES } from "@quickex/error-codes";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import { randomBytes } from "crypto";
 import { LRUCache } from "lru-cache";
@@ -77,7 +78,7 @@ export class WalletRequestAuthService {
     const challenge = this.challenges.get(args.challenge);
     const invalid = () =>
       new UnauthorizedException({
-        code: "INVALID_WALLET_PROOF",
+        code: ERROR_CODES.INVALID_WALLET_PROOF,
         message: "A fresh, valid wallet proof is required",
       });
     if (
@@ -103,7 +104,7 @@ export class WalletRequestAuthService {
       args.publicKey !== challenge.publicKey
     )
       throw new ForbiddenException({
-        code: "WALLET_MISMATCH",
+        code: ERROR_CODES.WALLET_MISMATCH,
         message: "Wallet proof does not control this wallet",
       });
     if (
