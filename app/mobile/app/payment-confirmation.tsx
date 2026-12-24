@@ -23,6 +23,7 @@ import { resolveSwappableAssets } from "../services/swappable-assets";
 import { API_URL } from "../src/config/build";
 import { NetworkMismatchGuard } from "@/components/wallet/NetworkMismatchGuard";
 import { WalletSwitchHelpModal } from "@/components/wallet/WalletSwitchHelpModal";
+import { useWalletHandoff } from "../hooks/useWalletHandoff";
 
 // High-value threshold (in destination asset units) above which the confirmation
 // hierarchy is emphasized and the explicit confirmation step is mandatory.
@@ -52,6 +53,14 @@ export default function PaymentConfirmationScreen() {
   // the previous local fallback hardcoded https://api.quickex.com, a .com host
   // that does not resolve to QuickEx infrastructure.
   const backendUrl = API_URL;
+  const {
+    pendingHandoff,
+    reconciliation,
+    isReconciling,
+    startHandoff,
+    reconcileNow,
+    clearHandoff,
+  } = useWalletHandoff({ apiBaseUrl: backendUrl });
   const {
     isReady,
     error: registryError,
@@ -176,16 +185,58 @@ export default function PaymentConfirmationScreen() {
       stellarUri = `web+stellar:pay?destination=${username}&amount=${amount}&asset_code=${asset}${memo ? `&memo=${encodeURIComponent(memo)}` : ""}`;
     }
 
-    const canOpen = await Linking.canOpenURL(stellarUri);
-    if (canOpen) {
-      await Linking.openURL(stellarUri);
-    } else {
-      Alert.alert(
-        "No Wallet Found",
-        "Install a Stellar-compatible wallet to complete this payment.",
-        [{ text: "OK" }],
+    const openWalletWithHandoff = async (force: boolean) => {
+      const handoffResult = await startHandoff(
+        {
+          linkId: `${username}:${amount}:${asset}`,
+          destination: username,
+          amount,
+          asset,
+          memo,
+          network,
+          walletProvider: "stellar_uri",
+        },
+        { force },
       );
-    }
+
+      if (!handoffResult.allowed) {
+        const remainingSec = Math.max(
+          1,
+          Math.ceil(handoffResult.remainingMs / 1000),
+        );
+        Alert.alert(
+          "Payment Already In Progress",
+          `An unresolved wallet handoff for ${handoffResult.existingHandoff.amount} ${handoffResult.existingHandoff.asset} was started recently (${remainingSec}s remaining in duplicate guard). Check its status or confirm to open your wallet again.`,
+          [
+            {
+              text: "Check Status",
+              onPress: () => void reconcileNow(),
+            },
+            {
+              text: "Open Wallet Again",
+              style: "destructive",
+              onPress: () => void openWalletWithHandoff(true),
+            },
+            { text: "Cancel", style: "cancel" },
+          ],
+        );
+        return;
+      }
+
+      const canOpen = await Linking.canOpenURL(stellarUri);
+      if (canOpen) {
+        await Linking.openURL(stellarUri);
+      } else {
+        await clearHandoff();
+        Alert.alert(
+          "No Wallet Found",
+          "Install a Stellar-compatible wallet to complete this payment.",
+          [{ text: "OK" }],
+        );
+      }
+    };
+
+    await openWalletWithHandoff(false);
   };
 
   const [savingContact, setSavingContact] = React.useState(false);
@@ -485,6 +536,40 @@ export default function PaymentConfirmationScreen() {
       </ScrollView>
 
       <View style={styles.actions}>
+        {(pendingHandoff || reconciliation) && (
+          <View
+            style={[
+              styles.handoffBanner,
+              {
+                backgroundColor: theme.surface ?? theme.background,
+                borderColor: theme.border ?? theme.textMuted,
+              },
+            ]}
+            accessibilityRole="status"
+          >
+            <Text style={[styles.handoffTitle, { color: theme.textPrimary }]}>
+              {isReconciling
+                ? "Checking wallet payment status..."
+                : reconciliation?.status === "confirmed"
+                  ? "Payment Confirmed On-Chain"
+                  : reconciliation?.status === "canceled"
+                    ? "Wallet Signing Canceled"
+                    : reconciliation?.status === "failed"
+                      ? "Payment Failed On-Chain"
+                      : reconciliation?.status === "stale"
+                        ? "Previous Wallet Handoff Timed Out"
+                        : "Wallet Payment In Progress"}
+            </Text>
+            <Text style={[styles.handoffDetail, { color: theme.textSecondary }]}>
+              {reconciliation?.reason ??
+                (reconciliation?.status === "confirmed"
+                  ? `Confirmed${reconciliation.txHash ? ` (${reconciliation.txHash.slice(0, 12)}...)` : ""}.`
+                  : pendingHandoff
+                    ? `Awaiting confirmation for ${pendingHandoff.amount} ${pendingHandoff.asset}.`
+                    : "")}
+            </Text>
+          </View>
+        )}
         <NetworkMismatchGuard onBlocked={() => setShowHelpModal(true)}>
           <Pressable
             style={[
@@ -766,5 +851,20 @@ const styles = StyleSheet.create({
     fontSize: 15,
     textAlign: "center",
     lineHeight: 22,
+  },
+  handoffBanner: {
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 12,
+  },
+  handoffTitle: {
+    fontSize: 14,
+    fontWeight: "700",
+    marginBottom: 4,
+  },
+  handoffDetail: {
+    fontSize: 13,
+    lineHeight: 18,
   },
 });
