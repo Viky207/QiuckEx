@@ -1810,6 +1810,58 @@ pub(crate) fn publish_fee_collector_rotated(
     .publish(env);
 }
 
+/// Structured event emitted by `fee_router::rotate_collector` (Issue #696).
+#[contractevent(topics = ["TOPIC_ADMIN", "FeeCollectorRotation"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FeeCollectorRotationEvent {
+    #[topic]
+    pub new_collector: Address,
+    pub previous_collector: Option<Address>,
+    pub rotation_index: u32,
+    pub cooldown_unlock_at: u64,
+    pub schema_version: u32,
+    pub timestamp: u64,
+}
+
+pub(crate) fn publish_fee_collector_rotation_event(
+    env: &Env,
+    previous_collector: Option<Address>,
+    new_collector: Address,
+    rotation_index: u32,
+    cooldown_unlock_at: u64,
+) {
+    FeeCollectorRotationEvent {
+        new_collector,
+        previous_collector,
+        rotation_index,
+        cooldown_unlock_at,
+        schema_version: EVENT_SCHEMA_VERSION,
+        timestamp: env.ledger().timestamp(),
+    }
+    .publish(env);
+}
+
+/// Emitted when the Groth16 BLS12-381 verifying key is registered or updated (Issue #697).
+#[contractevent(topics = ["TOPIC_ADMIN", "ZkVerifyingKeyUpdated"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ZkVerifyingKeyUpdatedEvent {
+    #[topic]
+    pub actor: Address,
+    pub ic_len: u32,
+    pub schema_version: u32,
+    pub timestamp: u64,
+}
+
+pub(crate) fn publish_zk_verifying_key_updated(env: &Env, actor: Address, ic_len: u32) {
+    ZkVerifyingKeyUpdatedEvent {
+        actor,
+        ic_len,
+        schema_version: EVENT_SCHEMA_VERSION,
+        timestamp: env.ledger().timestamp(),
+    }
+    .publish(env);
+}
+
 /// Emitted when accrued protocol fees are withdrawn from the treasury.
 #[contractevent(topics = ["TOPIC_ADMIN", "FeeWithdrawn"])]
 #[derive(Clone, Debug, Eq, PartialEq)]

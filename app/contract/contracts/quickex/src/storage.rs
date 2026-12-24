@@ -372,6 +372,10 @@ pub enum DataKey {
     HookRegistry,
     /// Reentrancy guard to prevent callback-based reentry during hook execution.
     ReentrancyGuard,
+    /// Registered Groth16 BLS12-381 verifying key for X-Ray proof version 0x02 (Issue #697).
+    ZkVerifyingKey,
+    /// Explicit toggle for testnet plaintext opening proof version 0x01 (Issue #697).
+    ZkPlaintextOpeningAllowed,
     /// Canonical boolean privacy flag; single source of truth.
     PrivacyEnabled(Address),
     /// 32-byte WASM hash stored at the last `upgrade()` call (singleton).
