@@ -42,7 +42,7 @@ jobs:
             app/frontend/package.json
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build-storybook
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         if: github.event_name != 'pull_request'
         with:
           path: app/frontend/storybook-static
