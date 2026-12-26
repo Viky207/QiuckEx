@@ -1,5 +1,4 @@
 import {
-  Keypair,
   TransactionBuilder,
   Operation,
   Networks,
@@ -8,60 +7,30 @@ import {
   Account,
 } from "stellar-sdk";
 import type { PathPreviewRow } from "./link-metadata";
-import { getVerifiedIssuer } from "./verified-assets";
 
-/**
- * Resolves a string asset selector to a Stellar SDK Asset.
- *
- * Accepted formats:
- *   - "XLM" or "" → native asset
- *   - "USDC"       → looks up issuer from the verified-assets registry
- *   - "AQUA:<ISSUER_ADDRESS>" → uses the explicit issuer as-is
- *
- * Throws a descriptive error for unknown codes without an explicit issuer
- * instead of silently substituting a placeholder.
- */
-function resolveAsset(asset: string): Asset {
-  const trimmed = asset.trim();
+/** Explicit asset identity. Non-native assets must carry an issuer. */
+export interface AssetRef {
+  code: string;
+  /** Required for every asset except native XLM. */
+  issuer?: string;
+}
 
-  if (!trimmed || trimmed.toUpperCase() === "XLM") {
-    return Asset.native();
-  }
-
-  const [code, ...issuerParts] = trimmed.split(":");
-  const normalizedCode = code.trim().toUpperCase();
-  const explicitIssuer = issuerParts.join(":").trim();
-
-  if (!normalizedCode) {
-    throw new Error(`Invalid asset selector: "${asset}"`);
-  }
-
-  // Caller supplied an explicit issuer — use it verbatim.
-  if (explicitIssuer) {
-    return new Asset(normalizedCode, explicitIssuer);
-  }
-
-  // No explicit issuer — look up from the verified-assets registry
-  // (the single source of truth shared across path-payment and swappable-assets).
-  const verifiedIssuer = getVerifiedIssuer(normalizedCode);
-  if (!verifiedIssuer) {
-    throw new Error(
-      `Unsupported non-native asset: "${asset}". ` +
-        `Either supply an explicit issuer (e.g. "${normalizedCode}:<ISSUER>") ` +
-        `or add the asset to the verified-assets registry.`,
-    );
-  }
-
-  return new Asset(normalizedCode, verifiedIssuer);
+export interface VerifiedAssetMeta {
+  code: string;
+  issuer: string;
 }
 
 export interface PathPaymentOptions {
-  sourceAsset: string;
+  sourceAsset: AssetRef;
+  /** Previewed source amount; used as the base for the sendMax slippage bound. */
   sourceAmount: string;
-  destinationAsset: string;
+  destinationAsset: AssetRef;
   destinationAmount: string;
   destinationAccount: string;
-  sourceAccountSequence: number;
+  /** Intermediate hops from the selected path preview route, in order. */
+  path?: AssetRef[];
+  /** Maximum tolerated slippage in basis points over sourceAmount (0..1000). Required. */
+  slippageBps: number;
   memo?: string;
   memoType?: string;
   network?: "public" | "testnet";
@@ -71,72 +40,96 @@ export interface PathPaymentRoute {
   path: string[];
 }
 
+const MAX_SLIPPAGE_BPS = 1000;
+const TX_TIMEOUT_SECONDS = 300;
+const STELLAR_ACCOUNT_RE = /^G[A-Z2-7]{55}$/;
+
 /**
- * Builds a PathPaymentStrictReceive operation.
- * This operation allows paying with any asset and having the amount received be exact.
- * Used for in-app transaction building (when user has connected passkey/wallet).
+ * Turns an explicit { code, issuer } pair into a Stellar Asset.
+ * Rejects ambiguous non-native codes (no issuer) and issuers on native XLM.
+ */
+export function toStellarAsset(ref: AssetRef): Asset {
+  if (!ref || typeof ref.code !== 'string' || !ref.code) {
+    throw new Error('Asset code is required');
+  }
+  if (ref.code === 'XLM') {
+    if (ref.issuer) throw new Error('Native XLM must not specify an issuer');
+    return Asset.native();
+  }
+  if (!ref.issuer || !STELLAR_ACCOUNT_RE.test(ref.issuer)) {
+    throw new Error(`Asset ${ref.code} requires a valid issuer; refusing to guess`);
+  }
+  return new Asset(ref.code, ref.issuer);
+}
+
+/**
+ * Resolves a code to an issuer strictly from backend verified-asset metadata.
+ * Throws when the code is unknown or maps to multiple issuers (caller must pick one).
+ */
+export function resolveAssetFromVerified(
+  code: string,
+  verified: VerifiedAssetMeta[],
+  issuer?: string,
+): AssetRef {
+  if (code === 'XLM') return { code };
+  const matches = verified.filter(
+    (a) => a.code === code && (issuer === undefined || a.issuer === issuer),
+  );
+  if (matches.length === 0) throw new Error(`Asset ${code} is not in the verified asset list`);
+  if (matches.length > 1) throw new Error(`Asset code ${code} is ambiguous; specify an issuer`);
+  return { code, issuer: matches[0].issuer };
+}
+
+/** Upper bound for what the sender may spend: sourceAmount * (1 + bps/10000), 7dp. */
+export function computeSendMax(sourceAmount: string, slippageBps: number): string {
+  if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > MAX_SLIPPAGE_BPS) {
+    throw new Error(`slippageBps must be an integer between 0 and ${MAX_SLIPPAGE_BPS}`);
+  }
+  const src = Number(sourceAmount);
+  if (!Number.isFinite(src) || src <= 0) throw new Error('sourceAmount must be a positive number');
+  // Round up so the bound is never tighter than requested.
+  const stroops = Math.ceil(src * 1e7 * (1 + slippageBps / 10000));
+  return (stroops / 1e7).toFixed(7);
+}
+
+/**
+ * Builds a PathPaymentStrictReceive operation from explicit assets, the
+ * previewed hops, and a bounded sendMax.
  */
 export function buildPathPaymentOperation(
   options: PathPaymentOptions,
 ): ReturnType<typeof Operation.pathPaymentStrictReceive> {
-  const {
-    sourceAsset,
-    sourceAmount,
-    destinationAsset,
-    destinationAmount,
-    destinationAccount,
-  } = options;
-
-  const srcAsset = resolveAsset(sourceAsset);
-  const dstAsset = resolveAsset(destinationAsset);
-
   return Operation.pathPaymentStrictReceive({
-    destination: destinationAccount,
-    destAmount: destinationAmount,
-    destAsset: dstAsset,
-    sendMax: sourceAmount,
-    sendAsset: srcAsset,
-    path: [], // Path is determined by Stellar network at transaction submission time
+    destination: options.destinationAccount,
+    destAmount: options.destinationAmount,
+    destAsset: toStellarAsset(options.destinationAsset),
+    sendMax: computeSendMax(options.sourceAmount, options.slippageBps),
+    sendAsset: toStellarAsset(options.sourceAsset),
+    path: (options.path ?? []).map(toStellarAsset),
   });
 }
 
 /**
- * Builds a full path payment transaction for submitting directly to the network.
- * This requires the user's secret key and is NOT currently used in the mobile app
- * (which delegates to external wallets). Provided for future in-app signing support.
- *
- * @throws Error if transaction building fails
+ * Builds an UNSIGNED path payment transaction and returns its base64 XDR.
+ * Signing is delegated to an external wallet (WalletConnect/Freighter/Lobstr)
+ * or an OS-backed signer; this module never accepts or handles secret keys.
  */
-export function buildPathPaymentTransaction(
-  secretKey: string,
-  userAccount: {
-    accountId: string;
-    sequenceNumber: number;
-  },
+export function buildUnsignedPathPaymentXdr(
+  userAccount: { accountId: string; sequenceNumber: string | number },
   options: PathPaymentOptions,
 ): string {
-  const keypair = Keypair.fromSecret(secretKey);
-
-  if (keypair.publicKey() !== userAccount.accountId) {
-    throw new Error("Secret key does not match user account");
-  }
-
   const networkPassphrase =
     options.network === "public" ? Networks.PUBLIC : Networks.TESTNET;
 
   const transaction = new TransactionBuilder(
     new Account(userAccount.accountId, String(userAccount.sequenceNumber)),
-    {
-      fee: String(BASE_FEE),
-      networkPassphrase,
-    },
+    { fee: String(BASE_FEE), networkPassphrase },
   )
     .addOperation(buildPathPaymentOperation(options))
-    .setTimeout(300)
+    .setTimeout(TX_TIMEOUT_SECONDS)
     .build();
 
-  transaction.sign(keypair);
-  return transaction.toEnvelope().toXDR("base64");
+  return transaction.toEnvelope().toXDR('base64');
 }
 
 /**

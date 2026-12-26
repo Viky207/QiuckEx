@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
 
+import { getApiBaseUrl as resolveApiBaseUrl } from "../src/config/mobile-api-base-url";
 import { getWalletSession, isValidStellarPublicKey } from "./wallet-session";
 import { enqueueAction, registerActionHandler } from "./offline-queue";
 import type { PushTokenSyncResult, PushTokenSyncOutcome } from "../types/push-notification";
@@ -13,12 +14,7 @@ export const PUSH_TOKEN_SYNC_ACTION = "push.token-sync";
 export const PUSH_TOKEN_REVOKE_ACTION = "push.token-revoke";
 
 function getApiBaseUrl(): string {
-  const baseUrl =
-    (globalThis as any)?.API_BASE_URL ??
-    process.env.EXPO_PUBLIC_API_URL ??
-    "http://localhost:3000";
-
-  return String(baseUrl).replace(/\/$/, "");
+  return resolveApiBaseUrl();
 }
 
 export interface PushTelemetry {
