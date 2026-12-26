@@ -7,6 +7,11 @@ import {
   type FeedbackInput,
 } from '../services/feedback';
 
+jest.mock('../services/offline-queue', () => ({
+  enqueueAction: jest.fn().mockResolvedValue({ id: 'a1' }),
+  registerActionHandler: jest.fn(),
+}));
+
 const PUBLIC_KEY = 'GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUVWX';
 const SECRET_KEY = 'SABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUVWX';
 
@@ -72,22 +77,38 @@ describe('feedback service', () => {
       expect(body).not.toContain(SECRET_KEY);
     });
 
-    it('falls back to export on HTTP error', async () => {
+    it('queues for retry on 503', async () => {
       const fetchImpl = jest.fn().mockResolvedValue({ ok: false, status: 503 });
       const result = await submitFeedback(input, context, { fetchImpl: fetchImpl as any });
-      expect(result.status).toBe('exported');
-      if (result.status === 'exported') {
-        expect(result.reason).toContain('503');
-      }
+      expect(result.status).toBe('queued');
     });
 
-    it('falls back to export on network failure', async () => {
-      const fetchImpl = jest.fn().mockRejectedValue(new Error('offline'));
+    it('exports on permanent 4xx', async () => {
+      const fetchImpl = jest.fn().mockResolvedValue({ ok: false, status: 422 });
       const result = await submitFeedback(input, context, { fetchImpl: fetchImpl as any });
       expect(result.status).toBe('exported');
-      if (result.status === 'exported') {
-        expect(result.reason).toContain('offline');
-      }
+    });
+
+    it('queues on network failure and returns a correlation id', async () => {
+      const fetchImpl = jest.fn().mockRejectedValue(new Error('offline'));
+      const result = await submitFeedback(input, context, { fetchImpl: fetchImpl as any });
+      expect(result.status).toBe('queued');
+      if (result.status === 'queued') expect(result.correlationId).toMatch(/^fb_/);
+    });
+
+    it('returns the reference id on 201 and scrubs bearer tokens and XDR', async () => {
+      const fetchImpl = jest.fn().mockResolvedValue({ ok: true, status: 201, json: async () => ({ referenceId: 'FB-123' }) });
+      const xdr = 'AAAA' + 'B'.repeat(100);
+      const result = await submitFeedback(
+        { ...input, description: `Bearer abcdef123456789 ${xdr}` },
+        context,
+        { fetchImpl: fetchImpl as any },
+      );
+      expect(result.status).toBe('submitted');
+      if (result.status === 'submitted') expect(result.referenceId).toBe('FB-123');
+      const body = (fetchImpl.mock.calls[0][1] as any).body as string;
+      expect(body).not.toContain('abcdef123456789');
+      expect(body).not.toContain(xdr);
     });
 
     it('exports without calling fetch when no API is configured', async () => {
