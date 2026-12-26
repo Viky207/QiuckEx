@@ -93,7 +93,8 @@ Two rules carry the most weight:
 
 - **`custody:sensitive` on anything touching settlement, key handling, or the
   invariants in [docs/INVARIANTS.md](docs/INVARIANTS.md).** These get maintainer
-  review regardless of size. See [ADR 0001](docs/adr/0001-self-custody-no-intermediary-custody.md).
+  review regardless of size and must complete the
+  [Self-Custody Wallet & WalletConnect Integration Audit Checklist](docs/SELF-CUSTODY-WALLET-AUDIT-CHECKLIST.md). See [ADR 0001](docs/adr/0001-self-custody-no-intermediary-custody.md).
 - **`network:mainnet` on anything touching mainnet.** All `mainnet.*` feature flags
   default to disabled, and enabling one is a reviewed, reversible act. See
   [ADR 0002](docs/adr/0002-testnet-first-mainnet-feature-gated.md).
