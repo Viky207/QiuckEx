@@ -11,7 +11,7 @@ exclude = [
 ]
 
 [workspace.dependencies]
-soroban-sdk = "29"
+soroban-sdk = "30"
 
 [profile.release]
 opt-level = "z"
